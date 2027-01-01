@@ -10,7 +10,7 @@ from typing import cast
 from urllib.parse import urlencode
 
 from .config import Config
-from .queue import Draft, create_draft, list_drafts
+from .queue import Draft, create_draft, list_drafts, meta_of
 from .xtext import LIMIT, pack_blocks, weighted_length
 
 EXAMS = ("fe", "ap", "jstqb")
@@ -45,10 +45,7 @@ def choose_question(questions: list[Draft], day: date, used_ids: set[str]) -> Dr
 def make_daily(source: Path, exam: str, day: date, queue_dir: Path, config: Config) -> Draft:
     selected_exam = EXAMS[day.toordinal() % len(EXAMS)] if exam == "all" else exam
     short_name, questions = load_questions(source, selected_exam)
-    used = {
-        str(cast(Draft, draft.get("meta", {})).get("question_id"))
-        for draft in list_drafts(queue_dir)
-    }
+    used = {str(meta_of(draft).get("question_id")) for draft in list_drafts(queue_dir)}
     question = choose_question(questions, day, used)
     question_id = str(question["id"])
     choices = cast(list[str], question["choices"])

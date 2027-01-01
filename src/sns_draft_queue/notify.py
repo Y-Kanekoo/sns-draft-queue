@@ -8,11 +8,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .queue import Draft, answer_posts_of, posts_of
+from .queue import Draft, answer_posts_of, posts_of, validate_draft_id
 
 
 def payloads(draft: Draft) -> list[dict[str, object]]:
-    draft_id = str(draft["id"])
+    draft_id = validate_draft_id(draft.get("id"))
     intro = (
         f"下書き {draft_id} の承認をお願いします。\nCLI: sns-queue queue approve {draft_id}\n"
         "GitHub Actions: artifact をダウンロードし、queue import で取り込んでから確認してください。"
@@ -43,9 +43,8 @@ def notify(draft: Draft, webhook: str | None, outbox: Path) -> list[Path]:
     data = payloads(draft)
     if not webhook:
         outbox.mkdir(parents=True, exist_ok=True)
-        base = outbox / str(draft["id"])
-        markdown = base.with_suffix(".md")
-        payload_json = base.with_suffix(".json")
+        markdown = outbox / f"{draft['id']}.md"
+        payload_json = outbox / f"{draft['id']}.json"
         markdown.write_text(
             "\n\n".join(str(item["content"]) for item in data) + "\n", encoding="utf-8"
         )

@@ -5,24 +5,31 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import cast
 
 import pytest
 
+from sns_draft_queue.ai_hub import import_items
+from sns_draft_queue.cert import make_daily
 from sns_draft_queue.cli import main
 from sns_draft_queue.config import Config, load_config
+from sns_draft_queue.notify import notify
 from sns_draft_queue.publish import publish
 from sns_draft_queue.queue import (
     PLACEHOLDER,
     Draft,
     approval_digest,
     create_draft,
+    edit,
     import_drafts,
     load,
     save,
     save_new,
     transition,
+    validate_draft_id,
+    verify_approval,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -87,6 +94,187 @@ def test_import_discards_forged_history(tmp_path: Path) -> None:
     imported["status"] = "approved"
     with pytest.raises(ValueError, match="承認記録がありません"):
         publish(imported, tmp_path / "out")
+
+
+def write_artifact(source: Path, draft: Draft, name: str) -> None:
+    source.mkdir(parents=True, exist_ok=True)
+    (source / f"{name}.json").write_text(json.dumps(draft), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"status": "approved"}, "pending の下書きだけ"),
+        ({"id": "other"}, "IDとファイル名が一致しません"),
+        ({"kind": None}, "kind"),
+        ({"kind": ""}, "kind"),
+        ({"kind": " "}, "kind"),
+        ({"kind": ["cert"]}, "kind"),
+        ({"meta": None}, "meta"),
+        ({"meta": []}, "meta"),
+        ({"meta": "x"}, "meta"),
+        ({"posts": []}, "投稿が空"),
+        ({"posts": [" "]}, "投稿が空"),
+        ({"posts": ["あ" * 141]}, "280字"),
+        ({"posts": "x"}, "投稿データが不正"),
+        ({"answer_posts": []}, "投稿が空"),
+        ({"answer_posts": None}, "解答投稿データが不正"),
+        ({"posts": ["\ud800"]}, "保存できない文字"),
+    ],
+)
+def test_import_is_all_or_nothing(tmp_path: Path, changes: dict[str, object], reason: str) -> None:
+    """不正な1件がファイル名順で最後にあっても、先の正しい下書きを取り込まない。"""
+    queue, source = tmp_path / "queue", tmp_path / "artifact"
+    save_new(source, create_draft("cert", "2026-11-01", "x", ["問題"], {}))
+    bad = create_draft("qa", "2026-11-01", "x", ["投稿"], {})
+    write_artifact(source, {**bad, "id": "zzz", **changes}, "zzz")
+    with pytest.raises(ValueError, match=reason) as error:
+        import_drafts(queue, source)
+    assert "zzz.json" in str(error.value)
+    assert not queue.exists()
+
+
+@pytest.mark.parametrize("content", ["{", "[]", "null", "[" * 200_000, "\udcff"])
+def test_import_rejects_unreadable_json_before_saving(tmp_path: Path, content: str) -> None:
+    queue, source = tmp_path / "queue", tmp_path / "artifact"
+    save_new(source, create_draft("cert", "2026-11-01", "x", ["問題"], {}))
+    (source / "zzz.json").write_bytes(content.encode("utf-8", "surrogateescape"))
+    with pytest.raises(ValueError, match=r"zzz\.json"):
+        import_drafts(queue, source)
+    assert not queue.exists()
+
+
+def test_import_rolls_back_when_saving_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue, source = tmp_path / "queue", tmp_path / "artifact"
+    existing = create_draft("cert", "2026-11-01", "kept", ["既存"], {})
+    save_new(queue, existing)
+    for key in ("a", "b"):
+        save_new(source, create_draft("qa", "2026-11-01", key, ["投稿"], {}))
+    saved: list[Path] = []
+
+    def failing_save(queue_dir: Path, draft: Draft) -> Path:
+        if saved:
+            raise OSError("空き容量がありません")
+        saved.append(save_new(queue_dir, draft))
+        return saved[0]
+
+    monkeypatch.setattr("sns_draft_queue.queue.save_new", failing_save)
+    with pytest.raises(OSError, match="空き容量"):
+        import_drafts(queue, source)
+    assert [path.stem for path in queue.iterdir()] == [existing["id"]]
+
+
+def test_import_fills_missing_meta(tmp_path: Path) -> None:
+    draft = create_draft("cert", "2026-11-01", "x", ["問題"], {})
+    del draft["meta"]
+    save_new(tmp_path / "artifact", draft)
+    assert import_drafts(tmp_path / "queue", tmp_path / "artifact") == (1, 0)
+    assert load(tmp_path / "queue", str(draft["id"]))["meta"] == {}
+
+
+@pytest.mark.parametrize("meta", [None, [], "x"])
+def test_malformed_meta_is_a_value_error_everywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, meta: object
+) -> None:
+    queue = tmp_path / "queue"
+    draft = create_draft("ai-hub", "2026-11-01", "x", ["投稿"], {})
+    draft["meta"] = meta
+    save(queue, draft)
+    monkeypatch.setenv("EDITOR", "false")  # エディタを開く前に拒否する。
+    hub = tmp_path / "hub.json"
+    hub.write_text("[]", encoding="utf-8")
+    day = date(2026, 11, 1)
+    for call in (
+        lambda: approval_digest(draft),
+        lambda: transition(queue, str(draft["id"]), "approved"),
+        lambda: edit(queue, str(draft["id"])),
+        lambda: make_daily(FIXTURES / "cert-study", "fe", day, queue, Config()),
+        lambda: import_items(queue, hub, day, Config()),
+    ):
+        with pytest.raises(ValueError, match="meta は JSON オブジェクト"):
+            call()
+
+
+# --- 下書きID ---------------------------------------------------------------
+
+BAD_IDS = [
+    "",
+    ".",
+    "..",
+    "../x",
+    "/x",
+    "a/b",
+    "a/",
+    "..\\x",
+    "a\\b",
+    "a\0",
+    "a\nb",
+    "a\x7f",
+    None,
+    1,
+    ["a"],
+]
+
+
+@pytest.mark.parametrize("value", BAD_IDS)
+def test_unsafe_draft_id_is_rejected_everywhere(tmp_path: Path, value: object) -> None:
+    queue = tmp_path / "queue"
+    draft = approved_hub(queue)
+    before = sorted(tmp_path.rglob("*"))
+    draft["id"] = value
+    # ハッシュごと作り直しても、出力先の外へは書けない。
+    last_record(draft)["content_sha256"] = approval_digest(draft)
+    for call in (
+        lambda: validate_draft_id(value),
+        lambda: save(queue, draft),
+        lambda: save_new(queue, draft),
+        lambda: load(queue, cast(str, value)),
+        lambda: verify_approval(draft),
+        lambda: publish(draft, tmp_path / "out"),
+        lambda: notify(draft, None, tmp_path / "out"),
+    ):
+        with pytest.raises(ValueError, match="不正な下書きID"):
+            call()
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+@pytest.mark.parametrize("name", ["a\\b", "a\nb"])
+def test_import_rejects_unsafe_id_matching_file_name(tmp_path: Path, name: str) -> None:
+    draft = create_draft("cert", "2026-11-01", "x", ["問題"], {})
+    # 先に保存される正しい下書きがあっても、検証の段階で止まる。
+    save_new(tmp_path / "artifact", {**draft, "id": "Z"})
+    write_artifact(tmp_path / "artifact", {**draft, "id": name}, name)
+    with pytest.raises(ValueError, match="不正な下書きID"):
+        import_drafts(tmp_path / "queue", tmp_path / "artifact")
+    assert not (tmp_path / "queue").exists()
+
+
+@pytest.mark.parametrize("value", ["../escaped", "other", None])
+def test_load_rejects_id_different_from_file_name(tmp_path: Path, value: object) -> None:
+    draft = create_draft("cert", "2026-11-01", "x", ["問題"], {})
+    write_artifact(tmp_path, {**draft, "id": value}, "x")
+    with pytest.raises(ValueError, match="IDとファイル名が一致しません"):
+        load(tmp_path, "x")
+
+
+def test_dotted_ids_do_not_share_output_files(tmp_path: Path) -> None:
+    queue = tmp_path / "queue"
+    published: set[Path] = set()
+    notified: set[Path] = set()
+    for draft_id in ("v1.0", "v1.1"):
+        draft = {**create_draft("cert", "2026-11-01", "x", [draft_id], {}), "id": draft_id}
+        save_new(queue, draft)
+        notified.update(notify(draft, None, tmp_path / "discord"))
+        published.update(publish(transition(queue, draft_id, "approved"), tmp_path / "x"))
+    assert {path.name for path in published} == {
+        "v1.0.md",
+        "v1.0.html",
+        "v1.1.md",
+        "v1.1.html",
+    }
+    assert len(notified) == 4
 
 
 # --- publish ----------------------------------------------------------------
@@ -239,6 +427,14 @@ def test_allow_placeholder_is_recorded_only_when_needed(tmp_path: Path) -> None:
     save_new(tmp_path, draft)
     approved = transition(tmp_path, str(draft["id"]), "approved", allow_placeholder=True)
     assert "allow_placeholder" not in last_record(approved)
+
+
+def test_save_keeps_existing_file_when_content_is_not_encodable(tmp_path: Path) -> None:
+    draft = create_draft("cert", "2026-11-01", "x", ["問題"], {})
+    save_new(tmp_path, draft)
+    with pytest.raises(ValueError, match="保存できない文字"):
+        transition(tmp_path, str(draft["id"]), "approved", note="\udcff")
+    assert load(tmp_path, str(draft["id"])) == draft
 
 
 # --- 広告設定 ---------------------------------------------------------------

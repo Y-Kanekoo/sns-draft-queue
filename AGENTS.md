@@ -13,7 +13,7 @@
 
 ## コマンド
 
-`cert daily`、`qa weekly`、`ai-hub import`、`ai-radar weekly`、`queue list/show/edit/approve/reject/mark-posted/import`、`notify`、`publish`、`metrics add/judge`。Actions の artifact は `queue import <dir>` でローカルへ取り込む。`pending` 以外は拒否し、`history` は引き継がない。既存 ID を上書きしない。
+`cert daily`、`qa weekly`、`ai-hub import`、`ai-radar weekly`、`queue list/show/edit/approve/reject/mark-posted/import`、`notify`、`publish`、`metrics add/judge`。Actions の artifact は `queue import <dir>` でローカルへ取り込む。1件でも `pending` 以外や不正な内容があれば全件を拒否し、`history` は引き継がない。既存 ID を上書きしない。
 
 ## ディレクトリ
 

@@ -128,7 +128,7 @@ uv run sns-queue metrics judge --plan A --start 2026-11-01 --json
 
 CI は Actions 画面から手動で実行したときだけ、lint、型、テストを確認します。`drafts` は Actions 画面から **Run workflow** を押した場合だけ動きます。`Y-Kanekoo/cert-study` を checkout し、JST の日付を指定して下書きを生成します。`DISCORD_WEBHOOK_URL` シークレットがあれば Discord に通知します。schedule はコメントアウトしており、有効化はユーザー判断です。
 
-Actions の `queue/` は一時ランナー上の artifact で、過去の問題 ID や承認履歴を保持しません。**推奨運用はローカル実行**です。ローカルの `queue/` が使用済み問題の履歴を持ちます。Actions を使った場合は、artifact `sns-drafts` をダウンロードして展開し、次の順に進めます。既存 ID は上書きせず、import は取込件数とスキップ件数を表示します。取り込めるのは `pending` の下書きだけで、ほかの状態のファイルがあればエラーで終了します。`history` は引き継がず、取り込みの記録から始めます。
+Actions の `queue/` は一時ランナー上の artifact で、過去の問題 ID や承認履歴を保持しません。**推奨運用はローカル実行**です。ローカルの `queue/` が使用済み問題の履歴を持ちます。Actions を使った場合は、artifact `sns-drafts` をダウンロードして展開し、次の順に進めます。既存 ID は上書きせず、import は取込件数とスキップ件数を表示します。取り込めるのは `pending` の下書きだけです。全件を検証してから保存し、ほかの状態や不正な内容のファイルが1件でもあれば、何も取り込まずにエラーで終了します。`history` は引き継がず、取り込みの記録から始めます。
 
 ```sh
 uv run sns-queue queue import ~/Downloads/sns-drafts/queue
