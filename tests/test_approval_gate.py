@@ -277,7 +277,6 @@ def test_cli_rejects_missing_explicit_config(
 def test_default_config_remains_optional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     assert load_config() == Config()
-    assert load_config(Path("./config.toml")) == Config()
 
 
 @pytest.mark.parametrize("value", ['"false"', '"true"', "0", "1", "[]"])
@@ -286,6 +285,69 @@ def test_sponsored_must_be_boolean(tmp_path: Path, value: str) -> None:
     path.write_text(f"[display]\nsponsored = {value}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="sponsored"):
         load_config(path)
+
+
+@pytest.mark.parametrize("name", ["config.toml", "./config.toml"])
+def test_cli_rejects_missing_config_named_like_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    """既定と同じ名前でも、明示した以上は不在を許さない。"""
+    monkeypatch.chdir(tmp_path)
+    assert run_cli(monkeypatch, "--config", name, "queue", "list") == 1
+    assert "設定ファイルが見つかりません: config.toml" in capsys.readouterr().err
+    assert run_cli(monkeypatch, "queue", "list") == 0
+
+
+@pytest.mark.parametrize("path", [None, Path("config.toml")])
+def test_dangling_config_symlink_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: Path | None
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("config.toml").symlink_to("ads.toml")
+    with pytest.raises(ValueError, match="設定ファイルが見つかりません"):
+        load_config(path)
+    Path("ads.toml").write_text(SPONSORED_TOML, encoding="utf-8")
+    assert load_config(path).sponsored is True
+
+
+@pytest.mark.parametrize(
+    ("toml", "reason"),
+    [
+        *((f"{name} = 1", f"{name} はテーブル") for name in ("apps", "utm", "display", "qa")),
+        *((f"{name} = 1", f"{name} はテーブル") for name in ("ai_radar", "metrics")),
+        ("[[display]]\nsponsored = true", "display はテーブル"),
+        ('[display]\nhashtags = ["#PR"]', "display.hashtags はテーブル"),
+        ("sponsored = true", "未知のキーがあります: sponsored"),
+        ("[dispaly]\nsponsored = true", "未知のキーがあります: dispaly"),
+        ("[display]\nsponsered = true", "未知のキーがあります: display.sponsered"),
+        ("[qa]\nsponsored = true", "未知のキーがあります: qa.sponsored"),
+        ("[apps]\nsponsored = true", "未知のキーがあります: apps.sponsored"),
+        ("[display.hashtags]\nsponsored = true", "display.hashtags.sponsored"),
+        ("[apps]\nfe = 1", "apps.fe は文字列"),
+        ("[display]\nai_label = 1", "display.ai_label は文字列"),
+        ("[display.hashtags]\nfe = 1", "display.hashtags.fe は文字列の配列"),
+        ('[display.hashtags]\nfe = "#PR"', "display.hashtags.fe は文字列の配列"),
+        ("[display.hashtags]\nfe = [1]", "display.hashtags.fe は文字列の配列"),
+        ('[metrics]\nb_app_uu = "200"', "metrics.b_app_uu は数値"),
+        ("[metrics]\nb_app_uu = true", "metrics.b_app_uu は数値"),
+    ],
+)
+def test_cli_rejects_malformed_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    toml: str,
+    reason: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("config.toml").write_text(toml + "\n", encoding="utf-8")
+    assert run_cli(monkeypatch, "queue", "list") == 1
+    assert reason in capsys.readouterr().err
+
+
+def test_example_config_matches_defaults() -> None:
+    """同梱の設定例のキーが、未知のキーの検査で弾かれない。"""
+    assert load_config(Path(__file__).parents[1] / "config.example.toml") == Config()
 
 
 # --- 正規の流れ -------------------------------------------------------------

@@ -31,7 +31,7 @@ uv run sns-queue --help
 uv run python -m sns_draft_queue --help
 ```
 
-`config.toml` は任意です。未作成なら同梱の既定値を使います。`--config` で指定したファイルがない場合と、`display.sponsored` が true / false 以外の場合はエラーにします。アプリ URL、UTM、ハッシュタグ、表記、指標基準はここで変更できます。
+`config.toml` は任意です。未作成なら同梱の既定値を使います。広告設定が黙って既定値に落ちるのを防ぐため、次の場合はエラーにします: `--config` で指定したファイルがない（`config.toml` を明示した場合も含む）、`config.toml` がリンク切れのシンボリックリンクである、`config.example.toml` にないキーがある、値の型が違う。アプリ URL、UTM、ハッシュタグ、表記、指標基準はここで変更できます。
 
 ## 使い方
 

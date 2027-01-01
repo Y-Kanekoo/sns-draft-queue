@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from .ai_hub import import_items, make_radar_weekly, read_radar
 from .cert import make_daily
-from .config import DEFAULT_CONFIG_PATH, load_config
+from .config import load_config
 from .metrics import add, exit_code, judge
 from .notify import notify
 from .publish import publish
@@ -43,7 +43,7 @@ def display_rate(value: float | None) -> str:
 
 def parser() -> argparse.ArgumentParser:
     root = JapaneseParser(prog="sns-queue", description="承認付き SNS 下書きキュー")
-    root.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    root.add_argument("--config", type=Path, default=None)
     commands = root.add_subparsers(dest="command", required=True)
 
     cert = commands.add_parser("cert")
