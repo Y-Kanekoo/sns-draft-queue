@@ -11,6 +11,7 @@ from typing import cast
 import pytest
 
 from sns_draft_queue.cli import main
+from sns_draft_queue.config import Config, load_config
 from sns_draft_queue.publish import publish
 from sns_draft_queue.queue import (
     PLACEHOLDER,
@@ -260,6 +261,31 @@ def test_cli_publish_uses_sponsored_setting(
     # cert / qa は先頭の投稿だけに表記を付ける仕様なので、承認時と同じく対象にしない。
     assert run_cli(monkeypatch, "--config", "ads.toml", "publish", str(cert["id"])) == 0
     assert run_cli(monkeypatch, "publish", str(draft["id"])) == 0
+
+
+def test_cli_rejects_missing_explicit_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """設定ファイル名の打ち間違いで、広告設定が既定の false に落ちるのを防ぐ。"""
+    monkeypatch.chdir(tmp_path)
+    draft = approved_hub(tmp_path / "queue", "料金を比較しました。", is_pr=False)
+    assert run_cli(monkeypatch, "--config", "typo.toml", "publish", str(draft["id"])) == 1
+    assert "設定ファイルが見つかりません" in capsys.readouterr().err
+    assert not (tmp_path / "outbox").exists()
+
+
+def test_default_config_remains_optional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert load_config() == Config()
+    assert load_config(Path("./config.toml")) == Config()
+
+
+@pytest.mark.parametrize("value", ['"false"', '"true"', "0", "1", "[]"])
+def test_sponsored_must_be_boolean(tmp_path: Path, value: str) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(f"[display]\nsponsored = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="sponsored"):
+        load_config(path)
 
 
 # --- 正規の流れ -------------------------------------------------------------

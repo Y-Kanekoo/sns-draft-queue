@@ -6,6 +6,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+DEFAULT_CONFIG_PATH = Path("config.toml")
+
 
 @dataclass(frozen=True)
 class Config:
@@ -41,8 +43,11 @@ class Config:
     bookmark_rate_reference: float = 0.01
 
 
-def load_config(path: Path = Path("config.toml")) -> Config:
+def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:
     if not path.exists():
+        # 明示したファイルの打ち間違いで、広告設定が黙って既定値に落ちるのを防ぐ。
+        if path != DEFAULT_CONFIG_PATH:
+            raise ValueError(f"設定ファイルが見つかりません: {path}")
         return Config()
     with path.open("rb") as stream:
         raw = tomllib.load(stream)
@@ -53,6 +58,9 @@ def load_config(path: Path = Path("config.toml")) -> Config:
     ai_radar = raw.get("ai_radar", {})
     metrics = raw.get("metrics", {})
     default = Config()
+    sponsored = display.get("sponsored", default.sponsored)
+    if not isinstance(sponsored, bool):
+        raise ValueError("display.sponsored は true / false で指定してください")
     return Config(
         apps={**default.apps, **apps},
         utm_source=utm.get("source", default.utm_source),
@@ -66,7 +74,7 @@ def load_config(path: Path = Path("config.toml")) -> Config:
         ai_label=display.get("ai_label", default.ai_label),
         original_label=display.get("original_label", default.original_label),
         answer_hint=display.get("answer_hint", default.answer_hint),
-        sponsored=display.get("sponsored", default.sponsored),
+        sponsored=sponsored,
         rss_url=qa.get("rss_url", default.rss_url),
         ai_radar_url=ai_radar.get("site_url", default.ai_radar_url),
         ai_radar_campaign=ai_radar.get("campaign", default.ai_radar_campaign),
