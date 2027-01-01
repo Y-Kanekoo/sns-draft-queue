@@ -14,6 +14,10 @@
 
 - [ ] ローカルで `cert daily` と `qa weekly` を実行する。Actions を使った日は artifact をダウンロードして `uv run sns-queue queue import <展開先のqueueディレクトリ>` で取り込む。
 - [ ] `queue show <id>` と Discord 通知で正確さ、リンク、PR 表記、AI ラベルを確認し、必要なら `queue edit <id>` で修正する。
+- [ ] cert の最初の投稿は、`cert-study` の3つの Worker（FE / AP / JSTQB）に問題ページ対応版をデプロイしてから始める。
+- [ ] cert を承認する前に、下書きの `/q/<問題ID>` をブラウザで開き、その問題が表示されることを確認する。古い版も HTTP 200 を返すため、ステータスコードだけで判断しない。
+- [ ] 問題が本番に未反映のときや Worker を古い版に戻したときは、`config.toml` の `[display]` で `cert_url_style = "app"` に切り替える。作成済みの下書きの URL は `queue edit <id>` で直す。
+- [ ] コードが複数の投稿に分かれた cert は、X の投稿画面で先頭行の字下げが残っているか確認する。
 - [ ] QA の `ひとこと` に自分の見解を書き、`queue approve <id>` で承認する。見送る場合は `queue reject <id> --reason '理由'` を使う。
 - [ ] `publish <id>` の md/html を確認して X で問題を投稿し、解答は最初の問題投稿へのリプ欄か翌日に投稿する。投稿後 `queue mark-posted <id> --url https://x.com/.../status/...` を実行する。
 

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import unicodedata
 from datetime import date, datetime
 from pathlib import Path
 from typing import Never
@@ -18,7 +19,9 @@ from .metrics import add, exit_code, judge
 from .notify import notify
 from .publish import publish
 from .qa import make_weekly, read_db, read_rss
-from .queue import edit, import_drafts, list_drafts, load, save_new, transition
+from .queue import Draft, edit, import_drafts, list_drafts, load, save_new, transition
+
+LIST_TEXT_MAX = 60
 
 
 class JapaneseParser(argparse.ArgumentParser):
@@ -39,6 +42,39 @@ def display_metric(value: object) -> str:
 
 def display_rate(value: float | None) -> str:
     return "未記録" if value is None else f"{value:.2%}"
+
+
+def _sanitize_list_label(value: str, max_len: int | None = LIST_TEXT_MAX) -> str:
+    """改行や制御文字を可視化し、1件の下書きが別の行や状態に見えるのを防ぐ。"""
+    safe = "".join(
+        char
+        if char.isprintable() and unicodedata.category(char) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        else ascii(char)[1:-1]
+        for char in value
+    )
+    return safe if max_len is None or len(safe) <= max_len else safe[: max_len - 1] + "…"
+
+
+def _list_label(draft: Draft) -> str:
+    """問題 ID かツール ID を返す。壊れた meta で一覧全体を止めないよう、なければ空にする。"""
+    meta = draft.get("meta")
+    if isinstance(meta, dict):
+        for key in ("question_id", "hub_id"):
+            value = meta.get(key)
+            if isinstance(value, str) and value.strip():
+                return _sanitize_list_label(value.strip())
+    return ""
+
+
+def _list_line(draft: Draft) -> str:
+    columns = [
+        # ID はほかのコマンドへ渡すため、切り詰めない。
+        _sanitize_list_label(str(draft["id"]), None),
+        _sanitize_list_label(str(draft["status"])),
+        _sanitize_list_label(str(draft["kind"])),
+        _list_label(draft),
+    ]
+    return "  ".join(columns if columns[-1] else columns[:-1])
 
 
 def parser() -> argparse.ArgumentParser:
@@ -85,6 +121,7 @@ def parser() -> argparse.ArgumentParser:
     queue_commands = queue.add_subparsers(dest="subcommand", required=True)
     listing = queue_commands.add_parser("list")
     listing.add_argument("--status", choices=("pending", "approved", "rejected", "posted"))
+    listing.add_argument("--kind", choices=("cert", "qa", "ai-hub", "ai-radar"))
     show = queue_commands.add_parser("show")
     show.add_argument("id")
     approve = queue_commands.add_parser("approve")
@@ -162,8 +199,8 @@ def run(args: argparse.Namespace) -> int:
             imported, skipped = import_drafts(queue_dir, args.dir)
             print(f"取込: {imported}件、既存IDをスキップ: {skipped}件")
         elif args.subcommand == "list":
-            for draft in list_drafts(queue_dir, args.status):
-                print(f"{draft['id']}  {draft['status']}  {draft['kind']}")
+            for draft in list_drafts(queue_dir, args.status, args.kind):
+                print(_list_line(draft))
         elif args.subcommand == "show":
             print(json.dumps(load(queue_dir, args.id), ensure_ascii=False, indent=2))
         elif args.subcommand == "edit":

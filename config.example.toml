@@ -12,9 +12,11 @@ campaign = "daily_question"
 hashtags = { fe = ["#基本情報技術者試験", "#1日1問"], ap = ["#応用情報技術者試験", "#1日1問"], jstqb = ["#JSTQB", "#1日1問"] }
 app_label = "自作の学習アプリ"
 ai_label = "※問題はAIの支援で作成し、人手で検証しています"
-original_label = "IPA/JSTQBの公式問題ではなくオリジナル問題です"
+original_label = "IPA/JSTQBとは無関係のオリジナル問題です"
 answer_hint = "答えはリプ欄/明日"
 sponsored = false
+# "ssr" は問題別ページ /q/<id>、"app" は学習アプリのトップへリンクする。
+cert_url_style = "ssr"
 
 [qa]
 rss_url = "https://y-kanekoo.github.io/qa-radar/feed.xml"

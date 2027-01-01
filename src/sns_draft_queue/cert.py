@@ -7,9 +7,10 @@ import json
 from datetime import date
 from pathlib import Path
 from typing import cast
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-from .config import Config
+from .config import Config, check_cert_url_style
+from .feeds import check_url
 from .queue import Draft, create_draft, list_drafts, meta_of
 from .xtext import LIMIT, pack_blocks, weighted_length
 
@@ -42,6 +43,30 @@ def choose_question(questions: list[Draft], day: date, used_ids: set[str]) -> Dr
     return ranked[0]
 
 
+def _build_question_url(app_url: str, exam: str, question_id: str, config: Config) -> str:
+    """設定の URL を正規化し、計測用の UTM を付けたリンクを作る。"""
+    check_cert_url_style(config.cert_url_style)
+    parts = urlsplit(check_url(app_url, f"apps.{exam}"))
+    utm = {
+        "utm_source": config.utm_source,
+        "utm_medium": config.utm_medium,
+        "utm_campaign": config.utm_campaign,
+        "utm_content": question_id,
+    }
+    kept = [pair for pair in parse_qsl(parts.query, keep_blank_values=True) if pair[0] not in utm]
+    path = parts.path.rstrip("/")
+    if config.cert_url_style == "ssr":
+        path += f"/q/{quote(question_id, safe='')}"
+    query = urlencode([*kept, *utm.items()])
+    return urlunsplit(parts._replace(path=path, query=query, fragment=""))
+
+
+def _read_code(question: Draft) -> str:
+    """改行だけを整える。1行目から字下げされたコードがあるため、行頭の空白は残す。"""
+    code = str(question.get("code", "")).replace("\r\n", "\n").replace("\r", "\n")
+    return code.strip("\n").rstrip() if code.strip() else ""
+
+
 def make_daily(source: Path, exam: str, day: date, queue_dir: Path, config: Config) -> Draft:
     selected_exam = EXAMS[day.toordinal() % len(EXAMS)] if exam == "all" else exam
     short_name, questions = load_questions(source, selected_exam)
@@ -51,27 +76,18 @@ def make_daily(source: Path, exam: str, day: date, queue_dir: Path, config: Conf
     choices = cast(list[str], question["choices"])
     letters = "ABCDE"
     choice_lines = [f"{letters[index]}. {choice}" for index, choice in enumerate(choices)]
-    params = urlencode(
-        {
-            "utm_source": config.utm_source,
-            "utm_medium": config.utm_medium,
-            "utm_campaign": config.utm_campaign,
-            "utm_content": question_id,
-        }
-    )
-    app_url = config.apps[selected_exam].rstrip("/")
-    separator = "&" if "?" in app_url else "?"
-    url = f"{app_url}{separator}{params}"
+    url = _build_question_url(config.apps[selected_exam], selected_exam, question_id, config)
     prefix = "PR\n" if config.sponsored else ""
-    code = str(question.get("code", "")).strip()
+    code = _read_code(question)
     problem = f"【{short_name} 1日1問】\n{question['question']}"
     if question["type"] == "multi" and "つ選べ" not in problem:
         count = len(cast(list[int], question.get("answers", [])))
         problem += f"\n正しいものを{count}つ選べ。"
-    if code:
-        problem += f"\n{code}"
+    # 行の途中で切れないよう、1投稿に収まらないコードは行ごとに渡す。
+    code_blocks = [code] if weighted_length(code) <= LIMIT else code.splitlines()
     sections = [
         prefix + problem,
+        *code_blocks,
         *(
             ["\n".join(choice_lines)]
             if weighted_length("\n".join(choice_lines)) <= LIMIT

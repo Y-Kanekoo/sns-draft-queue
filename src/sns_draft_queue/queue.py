@@ -124,9 +124,14 @@ def load(queue_dir: Path, draft_id: str) -> Draft:
     return draft
 
 
-def list_drafts(queue_dir: Path, status: str | None = None) -> list[Draft]:
+def list_drafts(queue_dir: Path, status: str | None = None, kind: str | None = None) -> list[Draft]:
     drafts = [read_draft(path) for path in sorted(queue_dir.glob("*.json"))]
-    return [draft for draft in drafts if status is None or draft.get("status") == status]
+    return [
+        draft
+        for draft in drafts
+        if (status is None or draft.get("status") == status)
+        and (kind is None or draft.get("kind") == kind)
+    ]
 
 
 def posts_of(draft: Draft) -> list[str]:

@@ -33,6 +33,8 @@ uv run python -m sns_draft_queue --help
 
 `config.toml` は任意です。未作成なら同梱の既定値を使います。広告設定が黙って既定値に落ちるのを防ぐため、次の場合はエラーにします: `--config` で指定したファイルがない（`config.toml` を明示した場合も含む）、`config.toml` がリンク切れのシンボリックリンクである、`config.example.toml` にないキーがある、値の型が違う。アプリ URL、UTM、ハッシュタグ、表記、指標基準はここで変更できます。
 
+`config.example.toml` をコピーした `config.toml` には、コピーした時点の値が残ります。以前の版からコピーしたものを使っている場合、`display.original_label` は古い文言のままなので、必要なら `config.example.toml` に合わせて更新してください。`display.cert_url_style` は、書かれていなければ既定の `"ssr"` になります。
+
 ## 使い方
 
 ```sh
@@ -42,6 +44,7 @@ uv run sns-queue qa weekly --db ~/Projects/qa-radar/data/articles.db --week-end 
 uv run sns-queue ai-hub import --input ./sns_queue.json
 uv run sns-queue ai-radar weekly --feed https://y-kanekoo.github.io/ai-radar/feed.xml --week-end 2026-11-01 --top 5
 uv run sns-queue queue list --status pending
+uv run sns-queue queue list --status pending --kind ai-hub
 uv run sns-queue queue show <id>
 uv run sns-queue queue edit <id>
 uv run sns-queue notify --pending
@@ -52,6 +55,8 @@ uv run sns-queue queue mark-posted <id> --url https://x.com/example/status/123
 ```
 
 cert 下書き JSON は `posts` が問題スレッド、`answer_posts` が解答投稿群です。解答は最初の問題投稿へのリプ欄、または翌日に人が投稿します。問題は見出し・問題文・選択肢・自作アプリリンク・ハッシュタグを可能な限り1投稿に詰めます。解答は正解・解説・選択肢ごとの一言・AIラベルをまとめます。各投稿は X の重み付き280字以内です。試験別の既定タグは FE `#基本情報技術者試験`、AP `#応用情報技術者試験`、JSTQB `#JSTQB` と共通の `#1日1問` で、`config.toml` の `display.hashtags` で変更できます。
+
+`queue list` は1件を1行で、ID、状態、種別の順に表示します。`--kind` で `cert` / `qa` / `ai-hub` / `ai-radar` に絞り込めます。`cert` は問題 ID、`ai-hub` はツールの ID を行末に添えます（60文字まで）。改行や制御文字は `\n` のように可視化します。
 
 `queue edit` は `$EDITOR` で投稿文を開きます。cert は `posts` と `answer_posts` を含む JSON オブジェクト、QA は投稿文の JSON 配列です。保存時に両方の文字数を再検証します。QA の `ひとこと:（ここに自分の見解を書く）` を自分の言葉に置き換えるまで承認できません。例外として `--allow-placeholder` を指定できますが、原則は見解を追記してください。note/ブログ用 Markdown は下書き JSON の `meta.note_markdown` に入ります。`queue edit` で QA 投稿文を変えると、Markdown も投稿文から更新されます。
 
@@ -67,6 +72,21 @@ B. …
 …
 ※問題はAIの支援で作成し、人手で検証しています
 ```
+
+### 問題ページへのリンク（cert_url_style）
+
+cert 下書きのリンク先は `config.toml` の `display.cert_url_style` で選びます。どちらも `utm_*` を付け、`apps` の URL にあるほかのクエリは残し、`#` 以降は取り除きます。
+
+| 値 | リンク先 | 用途 |
+| --- | --- | --- |
+| `"ssr"`（既定） | `https://<アプリ>/q/<問題ID>?utm_source=…` | 問題ごとのページ。X のカードに問題の内容が出る |
+| `"app"` | `https://<アプリ>?utm_source=…` | 学習アプリのトップ。問題ページを使えないときの退避先 |
+
+`"ssr"` で投稿する前に、次を確認してください。このツールはリンク先に接続して確かめません。
+
+1. 最初の投稿は、`cert-study` の3つの Worker（FE / AP / JSTQB）に問題ページ対応版をデプロイしてから始めます。未対応のまま投稿すると、X に汎用のカードがキャッシュされることがあります。
+2. 承認前に下書きの `/q/<問題ID>` をブラウザで開き、**その問題が表示される**ことを確かめます。問題ページ未対応の版も HTTP 200 を返すため、ステータスコードだけでは判定できません。
+3. 新しい問題が本番に未反映のときや、Worker を古い版に戻したときは、`cert_url_style = "app"` に切り替えます。設定は新しく作る下書きだけに効くため、作成済みの `pending` は `queue edit` で URL を直してください。
 
 ### AIツール紹介（ai-hub）と AI 週刊レーダー（ai-radar）
 
@@ -160,14 +180,14 @@ uv run sns-queue publish <id>
 
 - X の [Automation rules](https://help.x.com/en/rules-and-policies/x-automation) と [Original Content Rewards](https://help.x.com/en/using-x/original-content-rewards) の最新条件を投稿前に確認してください。後者では自動的に作成**または**投稿されたコンテンツを報酬対象外としています。人間が独自性と正確さを確認して投稿します。
 - 案件・広告の場合は `config.toml` の `display.sponsored = true` に設定し、先頭に `PR` を付けます。表示要否は [消費者庁のステルスマーケティング規制](https://www.caa.go.jp/policies/policy/representation/fair_labeling/stealth_marketing/) を確認してください。
-- AI 支援と人手検証の表記を解答投稿・図解メモに含めます。IPA/JSTQB の公式問題ではない旨も明記します。IPA の[過去問題利用条件](https://www.ipa.go.jp/shiken/mondai-kaiotu/index.html)は公表済み問題の利用を認めていますが、著作権と出典明記などの留意点があります。JSTQB の[公開資料](https://www.jstqb.jp/)も個別条件を確認してください。このツールが扱うのは `cert-study` の `verified` かつ `original` の選択式問題だけです。
+- AI 支援と人手検証の表記を解答投稿・図解メモに含めます。IPA/JSTQB とは無関係のオリジナル問題である旨も明記します。IPA の[過去問題利用条件](https://www.ipa.go.jp/shiken/mondai-kaiotu/index.html)は公表済み問題の利用を認めていますが、著作権と出典明記などの留意点があります。JSTQB の[公開資料](https://www.jstqb.jp/)も個別条件を確認してください。このツールが扱うのは `cert-study` の `verified` かつ `original` の選択式問題だけです。
 - QA 記事はタイトル、出所、リンクと自分の短い見解だけを紹介し、本文は転載しません。引用が必要な場合は個別に引用要件と原著者の利用条件を確認してください。
 
 ## 設計判断
 
 - 日付による選定は SHA-256 の順位で固定し、過去の全状態のキューにある問題 ID を避けます。使い切った試験だけ再利用します。同じ日付でもキューに新しい下書きが増えれば候補集合が変わります。
 - `--exam all` は日付の通算日数を3で割った余りで FE/AP/JSTQB を循環します。
-- X の URL は23文字、ASCII は1、全角や絵文字は2として数えます。cert は段落ブロックを順に貪欲に詰め、280を超える段落だけ `。` で文分割します。長い単文は文字境界で分割します。実際の X 画面でも最終確認してください。
+- X の URL は23文字、ASCII は1、全角や絵文字は2として数えます。cert は段落ブロックを順に貪欲に詰め、280を超える段落だけ `。` で文分割します。コードブロックは字下げを保ったまま行境界で分割します。長い単文は文字境界で分割します。実際の X 画面でも最終確認してください。
 - QA の期間は Asia/Tokyo の暦日で末日を含む7日です。日本語を優先し、英語も混ぜ、同一ソースは最大2件、タグの重複を減点する決定的な貪欲選定です。RSS に言語情報がない場合はタイトル文字種で推定します。
 - QA の記事1件はXの1投稿とし、長いタイトルは投稿側だけ末尾を省略記号に置き換えます。ブログ用 Markdown には元のタイトルを残します。
 - `metrics add` は1行を1投稿・1計測として記録します。UU は各行の合計で、重複ユーザーの排除は計測元で行う想定です。空欄の表示数は平均から除き、フォロワーは期間内の最新値を使います。
