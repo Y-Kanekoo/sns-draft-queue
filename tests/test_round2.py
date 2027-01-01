@@ -133,7 +133,12 @@ def test_publish_roles_encoding_and_html_escape(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="承認済み"):
         publish(draft, tmp_path)
     draft["status"] = "approved"
-    markdown, html = publish(draft, tmp_path)
+    with pytest.raises(ValueError, match="承認記録がありません"):
+        publish(draft, tmp_path)
+    draft["status"] = "pending"
+    save_new(tmp_path / "queue", draft)
+    approved = transition(tmp_path / "queue", str(draft["id"]), "approved")
+    markdown, html = publish(approved, tmp_path)
     assert "問題を順に投稿し、解答は最初の問題投稿へのリプ欄" in markdown.read_text()
     assert "## 解答（リプ欄/翌日用）" in markdown.read_text()
     html_text = html.read_text()

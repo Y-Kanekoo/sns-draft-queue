@@ -196,7 +196,7 @@ def run(args: argparse.Namespace) -> int:
                 + (f" ({', '.join(map(str, paths))})" if paths else "")
             )
     elif args.command == "publish":
-        published_paths = publish(load(queue_dir, args.id), Path("outbox/x"))
+        published_paths = publish(load(queue_dir, args.id), Path("outbox/x"), config.sponsored)
         print(f"公開用ファイルを保存しました: {published_paths[0]}, {published_paths[1]}")
     elif args.command == "metrics":
         path = Path("metrics/metrics.csv")

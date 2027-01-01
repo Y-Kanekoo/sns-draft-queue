@@ -6,16 +6,15 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from .queue import Draft, answer_posts_of, posts_of
+from .queue import Draft, answer_posts_of, posts_of, verify_approval
 
 
 def intent_url(post: str) -> str:
     return f"https://x.com/intent/post?text={quote(post, safe='')}"
 
 
-def publish(draft: Draft, outbox: Path) -> tuple[Path, Path]:
-    if draft["status"] != "approved":
-        raise ValueError("承認済みの下書きだけを公開用に出力できます")
+def publish(draft: Draft, outbox: Path, sponsored: bool = False) -> tuple[Path, Path]:
+    verify_approval(draft, sponsored)
     posts = posts_of(draft)
     outbox.mkdir(parents=True, exist_ok=True)
     base = outbox / str(draft["id"])

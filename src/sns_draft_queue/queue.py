@@ -20,6 +20,7 @@ from .xtext import validate_posts
 JST = ZoneInfo("Asia/Tokyo")
 Draft = dict[str, object]
 PLACEHOLDER = "（ここに自分の見解を書く）"
+REAPPROVE = "status を pending に戻し、内容を確認して queue approve で承認し直してください"
 
 
 def now() -> str:
@@ -115,6 +116,54 @@ def answer_posts_of(draft: Draft) -> list[str]:
     return cast(list[str], posts)
 
 
+def has_placeholder(draft: Draft) -> bool:
+    meta = cast(Draft, draft.get("meta", {}))
+    return any(
+        PLACEHOLDER in post for post in posts_of(draft) + answer_posts_of(draft)
+    ) or PLACEHOLDER in str(meta.get("note_markdown", ""))
+
+
+def approval_digest(draft: Draft) -> str:
+    """承認の対象（文面と、検査の要否を決める種別・メタ情報）の SHA-256 を返す。"""
+    target = {
+        "id": draft.get("id"),
+        "kind": draft.get("kind"),
+        "meta": draft.get("meta", {}),
+        "posts": posts_of(draft),
+        "answer_posts": answer_posts_of(draft),
+    }
+    return hashlib.sha256(json.dumps(target, sort_keys=True).encode()).hexdigest()
+
+
+def verify_approval(draft: Draft, sponsored: bool = False) -> None:
+    """承認記録と現在の内容を突き合わせ、承認時と同じ検査をやり直す。
+
+    状態の文字列だけでは、JSON の直接編集と正規の承認を区別できないため。
+    """
+    if draft.get("status") != "approved":
+        raise ValueError("承認済みの下書きだけを公開用に出力できます")
+    history = draft.get("history")
+    record = history[-1] if isinstance(history, list) and history else None
+    if not isinstance(record, dict) or record.get("action") != "approved":
+        raise ValueError(f"承認記録がありません。{REAPPROVE}")
+    try:
+        valid = datetime.fromisoformat(record["at"]).tzinfo is not None
+    except (KeyError, TypeError, ValueError):
+        valid = False
+    if not valid or not isinstance(record.get("note"), str):
+        raise ValueError(f"承認記録の日時またはメモが不正です。{REAPPROVE}")
+    if "content_sha256" not in record:
+        raise ValueError(f"承認記録に内容のハッシュがありません。{REAPPROVE}")
+    if record["content_sha256"] != approval_digest(draft):
+        raise ValueError(f"承認後に内容が変更されています。{REAPPROVE}")
+    if has_placeholder(draft):
+        if record.get("allow_placeholder") is not True:
+            raise ValueError(f"見解のプレースホルダが残っています。{REAPPROVE}")
+        print("警告: 見解のプレースホルダを残して出力します", file=sys.stderr)
+    meta = cast(Draft, draft.get("meta", {}))
+    check_approval(draft.get("kind"), meta, posts_of(draft) + answer_posts_of(draft), sponsored)
+
+
 def import_drafts(queue_dir: Path, source_dir: Path) -> tuple[int, int]:
     if not source_dir.is_dir():
         raise ValueError(f"取込元ディレクトリが見つかりません: {source_dir}")
@@ -150,17 +199,17 @@ def transition(
     if draft["status"] != expected:
         raise ValueError(f"{action} は {expected} の下書きだけに実行できます")
     meta = cast(Draft, draft.get("meta", {}))
-    has_placeholder = any(
-        PLACEHOLDER in post for post in posts_of(draft) + answer_posts_of(draft)
-    ) or PLACEHOLDER in str(meta.get("note_markdown", ""))
-    if action == "approved" and has_placeholder:
+    record: Draft = {"at": now(), "action": action, "note": note}
+    if action == "approved" and has_placeholder(draft):
         if not allow_placeholder:
             raise ValueError(
                 "見解のプレースホルダが残っています。編集するか --allow-placeholder を指定してください"
             )
         print("警告: 見解のプレースホルダを残して承認します", file=sys.stderr)
+        record["allow_placeholder"] = True
     if action == "approved":
         check_approval(draft.get("kind"), meta, posts_of(draft) + answer_posts_of(draft), sponsored)
+        record["content_sha256"] = approval_digest(draft)
     if action == "posted":
         if not url.startswith("https://x.com/") and not url.startswith("https://twitter.com/"):
             raise ValueError("X の投稿URLを指定してください")
@@ -171,7 +220,7 @@ def transition(
         raise ValueError("不正な操作です")
     draft["status"] = action
     history = cast(list[Draft], draft["history"])
-    history.append({"at": now(), "action": action, "note": note})
+    history.append(record)
     save(queue_dir, draft)
     return draft
 
