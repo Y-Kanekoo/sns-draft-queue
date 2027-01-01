@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import csv
-import io
 import os
+import shutil
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -59,13 +60,21 @@ def read_header(path: Path) -> list[str]:
 
 def extend_header(path: Path, header: list[str]) -> None:
     """既存の行を保ったまま列を増やす。途中で失敗しても元のファイルを残す。"""
-    buffer = io.StringIO(newline="")
-    writer = csv.DictWriter(buffer, fieldnames=header, restval="")
-    writer.writeheader()
-    writer.writerows(read(path))
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(buffer.getvalue(), encoding="utf-8", newline="")
-    os.replace(temporary, path)
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", newline="", dir=path.parent, delete=False
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            writer = csv.DictWriter(stream, fieldnames=header, restval="")
+            writer.writeheader()
+            writer.writerows(read(path))
+            stream.close()
+            # 一時ファイルは 0600 で作られるため、元の権限に揃える。
+            shutil.copymode(path, temporary)
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
 
 def add(path: Path, row: dict[str, str]) -> None:
