@@ -6,21 +6,21 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from .queue import Draft, answer_posts_of, posts_of
+from .queue import Draft, answer_posts_of, posts_of, validate_draft_id, verify_approval
 
 
 def intent_url(post: str) -> str:
     return f"https://x.com/intent/post?text={quote(post, safe='')}"
 
 
-def publish(draft: Draft, outbox: Path) -> tuple[Path, Path]:
-    if draft["status"] != "approved":
-        raise ValueError("承認済みの下書きだけを公開用に出力できます")
+def publish(draft: Draft, outbox: Path, sponsored: bool = False) -> tuple[Path, Path]:
+    verify_approval(draft, sponsored)
+    draft_id = validate_draft_id(draft.get("id"))
     posts = posts_of(draft)
     outbox.mkdir(parents=True, exist_ok=True)
-    base = outbox / str(draft["id"])
-    markdown = base.with_suffix(".md")
-    html = base.with_suffix(".html")
+    # with_suffix は ID のドット以降を置き換え、別の下書きの出力と衝突させる。
+    markdown = outbox / f"{draft_id}.md"
+    html = outbox / f"{draft_id}.html"
     answers = answer_posts_of(draft)
     instruction = (
         "問題を順に投稿し、解答は最初の問題投稿へのリプ欄に投稿するか、翌日に投稿してください。"
@@ -29,9 +29,9 @@ def publish(draft: Draft, outbox: Path) -> tuple[Path, Path]:
         if len(posts) > 1
         else "リンクを開いて投稿内容を確認してください。"
     )
-    md_sections = [f"# {draft['id']}", instruction]
+    md_sections = [f"# {draft_id}", instruction]
     html_sections = [
-        f"<!doctype html><html lang='ja'><meta charset='utf-8'><title>{escape(str(draft['id']))}</title><body><h1>{escape(str(draft['id']))}</h1><p>{instruction}</p>"
+        f"<!doctype html><html lang='ja'><meta charset='utf-8'><title>{escape(draft_id)}</title><body><h1>{escape(draft_id)}</h1><p>{instruction}</p>"
     ]
     for role, group in (("問題" if answers else "投稿", posts), ("解答（リプ欄/翌日用）", answers)):
         for index, post in enumerate(group, 1):

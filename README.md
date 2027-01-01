@@ -31,7 +31,7 @@ uv run sns-queue --help
 uv run python -m sns_draft_queue --help
 ```
 
-`config.toml` は任意です。未作成なら同梱の既定値を使います。アプリ URL、UTM、ハッシュタグ、表記、指標基準はここで変更できます。
+`config.toml` は任意です。未作成なら同梱の既定値を使います。広告設定が黙って既定値に落ちるのを防ぐため、次の場合はエラーにします: `--config` で指定したファイルがない（`config.toml` を明示した場合も含む）、`config.toml` がリンク切れのシンボリックリンクである、`config.example.toml` にないキーがある、値の型が違う。アプリ URL、UTM、ハッシュタグ、表記、指標基準はここで変更できます。
 
 ## 使い方
 
@@ -93,7 +93,7 @@ B. …
 - 同じ `id` か同じ投稿文の下書きがあれば、却下済みや投稿済みでもスキップします。`channel` が `x` / `twitter` 以外の項目もスキップします。
 - 却下が1件でもあれば理由を標準エラーに出し、終了コード1を返します。その場合も、問題のない項目は `pending` で保存します。
 - URL は認証情報を含まない HTTP(S) だけを受け付けます。
-- `queue approve` でも、編集後の文面に対して禁止表現と投稿ごとの広告表記を検査し、違反があれば承認しません（`ai-radar` の下書きも対象）。機械で判定できるのは上記の表現だけなので、内容は人が確認してください。
+- `queue approve` でも、編集後の文面に対して禁止表現と投稿ごとの広告表記を検査し、違反があれば承認しません（`ai-radar` の下書きも対象）。`publish` でも同じ検査をやり直します。機械で判定できるのは上記の表現だけなので、内容は人が確認してください。
 
 `ai-radar weekly` は RSS の URL かローカルの XML ファイルから週刊の下書きを作ります。期間と記事の選び方は `qa weekly` と同じです。記事には出所と元の URL を付け、`ひとこと` を書くまで承認できません。UTM は計測できる自サイト（`config.toml` の `ai_radar.site_url`）のリンクだけに付け、元記事の URL は変更しません。リンクが HTTP(S) でない記事は警告を出して除外します。`display.sponsored = true` なら全投稿の先頭に `PR` を付けます。記事タイトルに禁止表現が含まれると承認できないため、`queue edit` で直してください。
 
@@ -126,9 +126,9 @@ uv run sns-queue metrics judge --plan A --start 2026-11-01 --json
 
 ## GitHub Actions
 
-CI は push と PR で lint、型、テストを実行します。`drafts` は Actions 画面から **Run workflow** を押した場合だけ動きます。`Y-Kanekoo/cert-study` を checkout し、JST の日付を指定して下書きを生成します。`DISCORD_WEBHOOK_URL` シークレットがあれば Discord に通知します。schedule はコメントアウトしており、有効化はユーザー判断です。
+CI は Actions 画面から手動で実行したときだけ、lint、型、テストを確認します。`drafts` は Actions 画面から **Run workflow** を押した場合だけ動きます。`Y-Kanekoo/cert-study` を checkout し、JST の日付を指定して下書きを生成します。`DISCORD_WEBHOOK_URL` シークレットがあれば Discord に通知します。schedule はコメントアウトしており、有効化はユーザー判断です。
 
-Actions の `queue/` は一時ランナー上の artifact で、過去の問題 ID や承認履歴を保持しません。**推奨運用はローカル実行**です。ローカルの `queue/` が使用済み問題の履歴を持ちます。Actions を使った場合は、artifact `sns-drafts` をダウンロードして展開し、次の順に進めます。既存 ID は上書きせず、import は取込件数とスキップ件数を表示します。
+Actions の `queue/` は一時ランナー上の artifact で、過去の問題 ID や承認履歴を保持しません。**推奨運用はローカル実行**です。ローカルの `queue/` が使用済み問題の履歴を持ちます。Actions を使った場合は、artifact `sns-drafts` をダウンロードして展開し、次の順に進めます。既存 ID は上書きせず、import は取込件数とスキップ件数を表示します。取り込めるのは `pending` の下書きだけです。全件を検証してから保存し、ほかの状態や不正な内容のファイルが1件でもあれば、何も取り込まずにエラーで終了します。`history` は引き継がず、取り込みの記録から始めます。
 
 ```sh
 uv run sns-queue queue import ~/Downloads/sns-drafts/queue
@@ -139,6 +139,22 @@ uv run sns-queue publish <id>
 ```
 
 `publish` は `approved` のみを受け付け、X intent とコピー用 md/html を `outbox/x/` に出します。投稿後は `queue mark-posted` で URL を記録します。
+
+### 承認の確認
+
+`queue approve` は、承認した内容（ID、種別、`meta`、`posts`、`answer_posts`）の SHA-256 を `history` に残します。`publish` は次をすべて確かめ、1つでも満たさなければファイルを作らず終了コード1を返します。
+
+- `history` の最後が正しい形式の承認記録で、そのハッシュが現在の内容と一致する
+- 投稿が空でなく、各投稿が X の重み付き280字以内である
+- 見解のプレースホルダが残っていない（`--allow-placeholder` で承認した記録がある場合は警告を出して続行）
+- 禁止表現と広告表記の検査に、現在の `config.toml` の設定で合格する
+
+次の場合は手作業が必要です。
+
+- **承認し直す**: ハッシュを残す前の版で承認した下書きや、承認後に JSON を書き換えた下書きは `publish` できません。`queue/<id>.json` の `status` を `"pending"` に戻し、`queue show` で内容を確認してから `queue approve` を実行します。
+- **バックアップから復元する**: `queue import` では承認済みや投稿済みの下書きを戻せません。自分の `queue/` のバックアップを `queue/` へ直接コピーします。
+
+ハッシュは書き換えの見落としを防ぐためのもので、署名ではありません。`queue/` に書き込める人がハッシュごと作り直した場合は検出できません。
 
 ## 規約・法令とコンテンツ
 

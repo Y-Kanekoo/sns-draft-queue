@@ -3,7 +3,7 @@
 ## 禁止事項
 
 - X への自動投稿、X API 投稿、ブラウザ操作による投稿を実装しない。
-- 人間の承認ゲートを外さない。`publish` は `approved` のみ受け付ける。
+- 人間の承認ゲートを外さない。`publish` は `approved` のみ受け付け、承認記録・内容のハッシュ・規約検査を毎回確かめる。`queue import` は `pending` のみ受け付ける。どちらにも迂回用のオプションを設けない。
 - シークレット、`.env`、実運用の `queue/`・`outbox/`・`metrics/*.csv` をコミットしない。
 - 実行時依存に Python 標準ライブラリ以外を追加しない。
 
@@ -13,7 +13,7 @@
 
 ## コマンド
 
-`cert daily`、`qa weekly`、`ai-hub import`、`ai-radar weekly`、`queue list/show/edit/approve/reject/mark-posted/import`、`notify`、`publish`、`metrics add/judge`。Actions の artifact は `queue import <dir>` でローカルへ取り込む。既存 ID を上書きしない。
+`cert daily`、`qa weekly`、`ai-hub import`、`ai-radar weekly`、`queue list/show/edit/approve/reject/mark-posted/import`、`notify`、`publish`、`metrics add/judge`。Actions の artifact は `queue import <dir>` でローカルへ取り込む。1件でも `pending` 以外や不正な内容があれば全件を拒否し、`history` は引き継がない。既存 ID を上書きしない。
 
 ## ディレクトリ
 

@@ -43,7 +43,7 @@ def display_rate(value: float | None) -> str:
 
 def parser() -> argparse.ArgumentParser:
     root = JapaneseParser(prog="sns-queue", description="承認付き SNS 下書きキュー")
-    root.add_argument("--config", type=Path, default=Path("config.toml"))
+    root.add_argument("--config", type=Path, default=None)
     commands = root.add_subparsers(dest="command", required=True)
 
     cert = commands.add_parser("cert")
@@ -196,7 +196,7 @@ def run(args: argparse.Namespace) -> int:
                 + (f" ({', '.join(map(str, paths))})" if paths else "")
             )
     elif args.command == "publish":
-        published_paths = publish(load(queue_dir, args.id), Path("outbox/x"))
+        published_paths = publish(load(queue_dir, args.id), Path("outbox/x"), config.sponsored)
         print(f"公開用ファイルを保存しました: {published_paths[0]}, {published_paths[1]}")
     elif args.command == "metrics":
         path = Path("metrics/metrics.csv")

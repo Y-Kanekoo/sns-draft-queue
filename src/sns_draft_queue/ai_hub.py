@@ -24,7 +24,7 @@ from .compliance import (
 from .config import Config
 from .feeds import check_url, fetch_feed, reject_dtd
 from .qa import Article, article_post, parse_rss, select_weekly
-from .queue import JST, Draft, create_draft, list_drafts, posts_of, save_new
+from .queue import JST, Draft, create_draft, list_drafts, meta_of, posts_of, save_new
 from .xtext import LIMIT, pack_blocks, weighted_length
 
 DISCLOSURE_PREFIX = "#PR\n"
@@ -166,9 +166,7 @@ def import_items(queue_dir: Path, source: Path, today: date, config: Config) -> 
     """検証を通った項目だけを pending で追加する。既存の下書きは状態を問わず上書きしない。"""
     existing = list_drafts(queue_dir)
     known_ids = {
-        cast(Draft, draft.get("meta", {})).get("hub_id")
-        for draft in existing
-        if draft.get("kind") == HUB_KIND
+        meta_of(draft).get("hub_id") for draft in existing if draft.get("kind") == HUB_KIND
     }
     known_posts = {tuple(posts_of(draft)) for draft in existing}
     result = ImportResult()
