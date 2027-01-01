@@ -180,6 +180,7 @@ def run(args: argparse.Namespace) -> int:
                 getattr(args, "note", getattr(args, "reason", "")),
                 getattr(args, "allow_placeholder", False),
                 getattr(args, "url", ""),
+                config.sponsored,
             )
             print(f"状態を {action} に変更しました")
     elif args.command == "notify":

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo
 
+from .compliance import check_approval
 from .xtext import validate_posts
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -73,9 +74,11 @@ def save_new(queue_dir: Path, draft: Draft) -> Path:
     if Path(draft_id).name != draft_id:
         raise ValueError("不正な下書きIDです")
     path = queue_dir / f"{draft_id}.json"
+    # 符号化できない文字で失敗しても、壊れたファイルを残さない。
+    content = (json.dumps(draft, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     try:
-        with path.open("x", encoding="utf-8") as stream:
-            stream.write(json.dumps(draft, ensure_ascii=False, indent=2) + "\n")
+        with path.open("xb") as stream:
+            stream.write(content)
     except FileExistsError:
         raise ValueError(f"同じ下書きが既に存在します: {draft_id}") from None
     return path
@@ -140,6 +143,7 @@ def transition(
     note: str = "",
     allow_placeholder: bool = False,
     url: str = "",
+    sponsored: bool = False,
 ) -> Draft:
     draft = load(queue_dir, draft_id)
     expected = "approved" if action == "posted" else "pending"
@@ -155,6 +159,8 @@ def transition(
                 "見解のプレースホルダが残っています。編集するか --allow-placeholder を指定してください"
             )
         print("警告: 見解のプレースホルダを残して承認します", file=sys.stderr)
+    if action == "approved":
+        check_approval(draft.get("kind"), meta, posts_of(draft) + answer_posts_of(draft), sponsored)
     if action == "posted":
         if not url.startswith("https://x.com/") and not url.startswith("https://twitter.com/"):
             raise ValueError("X の投稿URLを指定してください")

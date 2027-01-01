@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from .config import Config
 from .queue import PLACEHOLDER, Draft, create_draft
-from .xtext import weighted_length
+from .xtext import LIMIT, weighted_length
 
 JST = ZoneInfo("Asia/Tokyo")
 
@@ -40,6 +40,10 @@ def read_rss(feed: str) -> list[Article]:
         content = Path(feed).read_bytes()
     else:
         raise ValueError("フィードは HTTP(S) URL またはローカルファイルを指定してください")
+    return parse_rss(content)
+
+
+def parse_rss(content: bytes) -> list[Article]:
     root = ET.fromstring(content)
     articles = []
     for item in root.findall("./channel/item"):
@@ -132,12 +136,12 @@ def select_weekly(articles: list[Article], week_end: date, top: int) -> list[Art
     return selected
 
 
-def article_post(article: Article) -> str:
+def article_post(article: Article, limit: int = LIMIT) -> str:
     """記事1件を、出所・リンク・見解欄を残したまま1投稿に収める。"""
     suffix = f"\n出所: {article.source}\n{article.url}\nひとこと:{PLACEHOLDER}"
     title = article.title
-    if weighted_length(title + suffix) > 280:
-        budget = 280 - weighted_length(suffix) - weighted_length("…")
+    if weighted_length(title + suffix) > limit:
+        budget = limit - weighted_length(suffix) - weighted_length("…")
         title = ""
         for char in article.title:
             if weighted_length(title + char) > budget:
@@ -145,7 +149,7 @@ def article_post(article: Article) -> str:
             title += char
         title += "…"
     post = title + suffix
-    if weighted_length(post) > 280:
+    if weighted_length(post) > limit:
         raise ValueError(f"出所とリンクが1投稿に収まりません: {article.guid}")
     return post
 

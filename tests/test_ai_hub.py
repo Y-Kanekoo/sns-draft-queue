@@ -2,26 +2,40 @@ from __future__ import annotations
 
 import io
 import json
+import socket
+import stat
 import sys
+import threading
+from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from sns_draft_queue import feeds
 from sns_draft_queue.ai_hub import (
-    PROHIBITED_PHRASES,
     ImportResult,
-    has_disclosure,
     import_items,
     make_radar_weekly,
     read_radar,
     with_utm,
 )
 from sns_draft_queue.cli import main
+from sns_draft_queue.compliance import PROHIBITED_PHRASES, find_prohibited, has_disclosure
 from sns_draft_queue.config import Config, load_config
 from sns_draft_queue.metrics import add, judge, read
-from sns_draft_queue.queue import PLACEHOLDER, edit, list_drafts, load, transition
+from sns_draft_queue.queue import (
+    PLACEHOLDER,
+    create_draft,
+    edit,
+    list_drafts,
+    load,
+    save_new,
+    transition,
+)
 from sns_draft_queue.xtext import weighted_length
 
 FEED = Path(__file__).parent / "fixtures/ai-radar-feed.xml"
@@ -48,8 +62,30 @@ def run_import(
     tmp_path: Path, payload: object, config: Config | None = None, today: date = TODAY
 ) -> ImportResult:
     source = tmp_path / "sns_queue.json"
-    source.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    source.write_text(json.dumps(payload), encoding="utf-8")
     return import_items(tmp_path / "queue", source, today, config or Config())
+
+
+def resolve_to(*addresses: str) -> object:
+    def resolve(host: str, port: object, type: int = 0) -> list[tuple[object, ...]]:
+        return [(socket.AF_INET, type, 6, "", (address, port or 443)) for address in addresses]
+
+    return resolve
+
+
+def edit_posts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, draft_id: str, old: str, new: str
+) -> None:
+    """人がエディタで文面を置き換えた状態を再現する。"""
+    editor = tmp_path / "replace.py"
+    editor.write_text(
+        "import pathlib,sys\np=pathlib.Path(sys.argv[1])\n"
+        f"s=p.read_text(encoding='utf-8')\nassert {old!r} in s\n"
+        f"p.write_text(s.replace({old!r}, {new!r}), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("EDITOR", f"{sys.executable} {editor}")
+    edit(tmp_path / "queue", draft_id)
 
 
 def run_cli(monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
@@ -309,8 +345,10 @@ def test_radar_weekly_from_local_feed() -> None:
 
 
 def test_radar_http_feed_and_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("socket.getaddrinfo", resolve_to("93.184.215.14"))
     monkeypatch.setattr(
-        "urllib.request.urlopen", lambda url, timeout: io.BytesIO(FEED.read_bytes())
+        "urllib.request.OpenerDirector.open",
+        lambda self, url, timeout: io.BytesIO(FEED.read_bytes()),
     )
     articles = read_radar("https://example.org/feed.xml")
     assert len(articles) == 4
@@ -433,3 +471,384 @@ def test_cli_monetization_summary(
     assert run_cli(monkeypatch, *judging, "--json") == 0
     assert json.loads(capsys.readouterr().out)["monetization"]["conversions"] == 3
     assert run_cli(monkeypatch, *base, "--link-clicks", "-1") == 1
+
+
+@pytest.mark.parametrize("flag", ["is_pr", "has_affiliate"])
+def test_approval_blocks_disclosure_removed_by_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    queue = tmp_path / "queue"
+    draft_id = run_import(tmp_path, [hub_item(hashtags=["PR"], **{flag: True})]).imported[0]
+    edit_posts(tmp_path, monkeypatch, draft_id, "#PR", "#AI")
+    with pytest.raises(ValueError, match="広告表記"):
+        transition(queue, draft_id, "approved", allow_placeholder=True)
+    assert load(queue, draft_id)["status"] == "pending"
+    edit_posts(tmp_path, monkeypatch, draft_id, "#AI", "#PR")
+    assert transition(queue, draft_id, "approved")["status"] == "approved"
+
+
+def test_approval_checks_every_post_of_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "公式の料金表を比較しました。" * 25
+    item = hub_item(text=text, hashtags=["PR"], is_pr=True)
+    draft_id = run_import(tmp_path, [item]).imported[0]
+    # 先頭の投稿だけ表記を消し、末尾のハッシュタグは残す。
+    edit_posts(tmp_path, monkeypatch, draft_id, "#PR\\n公式", "公式")
+    with pytest.raises(ValueError, match="1件目の投稿に"):
+        transition(tmp_path / "queue", draft_id, "approved")
+
+
+def test_approval_blocks_prohibited_phrase_added_by_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue = tmp_path / "queue"
+    draft_id = run_import(tmp_path, [hub_item()]).imported[0]
+    edit_posts(tmp_path, monkeypatch, draft_id, "比較しました", "使ってみました")
+    with pytest.raises(ValueError, match="禁止表現「使ってみた」"):
+        transition(queue, draft_id, "approved")
+    # 規約違反の下書きも却下はできる。
+    assert transition(queue, draft_id, "rejected", "規約違反")["status"] == "rejected"
+
+
+def test_radar_approval_blocks_prohibited_phrase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    draft = make_radar_weekly(read_radar(str(FEED)), TODAY, 5, Config())
+    save_new(tmp_path / "queue", draft)
+    edit_posts(tmp_path, monkeypatch, str(draft["id"]), PLACEHOLDER, "絶対に稼げる")
+    with pytest.raises(ValueError, match="禁止表現「絶対稼げる」"):
+        transition(tmp_path / "queue", str(draft["id"]), "approved")
+
+
+def test_cli_approval_uses_sponsored_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    queue = tmp_path / "queue"
+    draft_id = run_import(tmp_path, [hub_item()]).imported[0]
+    cert = create_draft("cert", "2026-11-01", "q1", ["問題"], {"source": "cert-study"})
+    save_new(queue, cert)
+    (tmp_path / "config.toml").write_text("[display]\nsponsored = true\n", encoding="utf-8")
+    assert run_cli(monkeypatch, "queue", "approve", draft_id) == 1
+    assert "広告表記" in capsys.readouterr().err
+    # 既存の cert / qa は先頭の投稿だけに表記を付ける仕様なので、対象にしない。
+    assert run_cli(monkeypatch, "queue", "approve", str(cert["id"])) == 0
+
+
+def test_sponsored_radar_can_be_approved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 長いタイトルを省略しても、表記の分を含めて上限に収まることも確かめる。
+    articles = [replace(article, title="長" * 200) for article in read_radar(str(FEED))]
+    draft = make_radar_weekly(articles, TODAY, 5, Config(sponsored=True))
+    assert all(has_disclosure(post) for post in draft["posts"])
+    assert all(weighted_length(post) <= 280 for post in draft["posts"])
+    save_new(tmp_path / "queue", draft)
+    edit_posts(tmp_path, monkeypatch, str(draft["id"]), PLACEHOLDER, "要確認")
+    approved = transition(tmp_path / "queue", str(draft["id"]), "approved", sponsored=True)
+    assert approved["status"] == "approved"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "使ってみた",
+        "使ってみました",
+        "使って・みた",
+        "使って…みました",
+        "使ってみた。いい感じ",
+        "使ってみたい人向けに使ってみた",
+        "使ってみたくらいで",
+        "絶対稼げる",
+        "絶対に稼げる",
+        "絶対に、稼げます",
+        "実際に毎日使っています",
+        "実際に毎日使ってます",
+        "完全放置で",
+        "買ってよかった",
+        "買って良かった",
+    ],
+)
+def test_prohibited_claims_are_detected(tmp_path: Path, text: str) -> None:
+    assert find_prohibited(f"このツール、{text}。")
+    assert "禁止表現" in run_import(tmp_path, [hub_item(text=text)]).rejected[0][1]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "使ってみたい",
+        "使ってみたいと思った",
+        "使ってみたくなる機能",
+        "使ってみたかった",
+        "使ってみてください",
+        "AIを使って、見た目を整える",
+        "絶対に稼げない",
+        "毎日使っていません",
+    ],
+)
+def test_future_interest_and_neutral_text_are_allowed(tmp_path: Path, text: str) -> None:
+    assert find_prohibited(text) == []
+    assert len(run_import(tmp_path, [hub_item(text=text)]).imported) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["詳細 https://example.org/page#PR", "詳細#PR", "詳細 HTTPS://example.org/page#PR"],
+)
+def test_pr_tag_is_appended_when_not_visible(tmp_path: Path, text: str) -> None:
+    assert not has_disclosure(text)
+    result = run_import(tmp_path, [hub_item(text=text, url=None, hashtags=["PR"], is_pr=True)])
+    posts = load(tmp_path / "queue", result.imported[0])["posts"]
+    assert posts == [f"{text}\n#PR"]
+    assert transition(tmp_path / "queue", result.imported[0], "approved")["status"] == "approved"
+
+
+@pytest.mark.parametrize("text", ["紹介 #pr", "紹介 ＃ＰＲ"])
+def test_visible_pr_tag_is_not_repeated(tmp_path: Path, text: str) -> None:
+    result = run_import(tmp_path, [hub_item(text=text, url=None, hashtags=["PR"], is_pr=True)])
+    assert load(tmp_path / "queue", result.imported[0])["posts"] == [text]
+
+
+def test_crlf_disclosure_is_accepted(tmp_path: Path) -> None:
+    assert has_disclosure("PR\r\n本文")
+    assert has_disclosure("本文\rPR\r続き")
+    result = run_import(
+        tmp_path, [hub_item(text="PR\r\n本文", url=None, hashtags=None, is_pr=True)]
+    )
+    assert load(tmp_path / "queue", result.imported[0])["posts"] == ["PR\n本文"]
+
+
+BAD_URLS = [
+    "http://?foo",
+    "https://",
+    "https://:443/",
+    "https://./",
+    "https://example.org:port/",
+    "https://[::1/",
+    "https://user:pass@example.org/",
+    "https://user@example.org/",
+    "https://@example.org/",
+    "https://example.org\\@example.net/",
+    "javascript:alert(1)",
+    "data:text/html,x",
+    "file:///etc/passwd",
+    "//example.org/a",
+    "https://example.org/a\nb",
+    "https://example.org/\x00",
+    "https://example.org/\u200b",
+]
+
+
+@pytest.mark.parametrize("url", BAD_URLS)
+def test_unsafe_urls_are_rejected_everywhere(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], url: str
+) -> None:
+    result = run_import(
+        tmp_path, [hub_item(url=url), hub_item(id="b", source_urls=[url]), hub_item(id="c")]
+    )
+    assert [reason.split()[0] for _, reason in result.rejected] == ["url", "source_urls"]
+    assert len(result.imported) == 1
+    with pytest.raises(ValueError, match="ai_radar.site_url"):
+        with_utm(url, Config(), "w1")
+    if url.isprintable():
+        feed = tmp_path / "feed.xml"
+        original = "https://example.org/official/model?ref=feed"
+        content = FEED.read_text(encoding="utf-8")
+        assert original in content
+        feed.write_text(content.replace(original, url), encoding="utf-8")
+        assert len(read_radar(str(feed))) == 3
+        captured = capsys.readouterr().err
+        assert "記事を除外" in captured
+        assert url not in captured
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.org",
+        "https://example.org:8443/a?b=c#d",
+        "https://例え.jp/パス",
+        "https://[2606:4700::1111]/",
+    ],
+)
+def test_valid_urls_are_kept(url: str) -> None:
+    assert feeds.check_url(url, "url") == url
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize("dtd", ["<!DOCTYPE rss>", '<!DOCTYPE rss [<!ENTITY a "x">]>'])
+def test_feed_with_dtd_is_rejected(tmp_path: Path, encoding: str, dtd: str) -> None:
+    feed = tmp_path / "feed.xml"
+    xml = f'<?xml version="1.0" encoding="{encoding}"?>{dtd}<rss><channel/></rss>'
+    feed.write_bytes(xml.encode(encoding))
+    with pytest.raises(ValueError, match="DTD"):
+        read_radar(str(feed))
+
+
+def test_doctype_inside_cdata_is_not_a_dtd(tmp_path: Path) -> None:
+    feed = tmp_path / "feed.xml"
+    feed.write_text(
+        "<rss><channel><title><![CDATA[<!DOCTYPE html>]]></title></channel></rss>",
+        encoding="utf-8",
+    )
+    assert read_radar(str(feed)) == []
+
+
+def test_oversized_feed_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    content = FEED.read_bytes()
+    monkeypatch.setattr(feeds, "MAX_FEED_BYTES", len(content))
+    assert len(read_radar(str(FEED))) == 4
+    feed = tmp_path / "feed.xml"
+    feed.write_bytes(content + b"\n")
+    with pytest.raises(ValueError, match="上限"):
+        read_radar(str(feed))
+    monkeypatch.setattr("socket.getaddrinfo", resolve_to("93.184.215.14"))
+    monkeypatch.setattr(
+        "urllib.request.OpenerDirector.open",
+        lambda self, url, timeout: io.BytesIO(content + b"\n"),
+    )
+    with pytest.raises(ValueError, match="上限"):
+        read_radar("https://example.org/feed.xml")
+
+
+@pytest.mark.parametrize(
+    "addresses",
+    [
+        ("127.0.0.1",),
+        ("10.0.0.1",),
+        ("192.168.1.1",),
+        ("169.254.169.254",),
+        ("100.64.0.1",),
+        ("0.0.0.0",),
+        ("224.0.0.1",),
+        ("::1",),
+        ("fe80::1%lo0",),
+        ("fc00::1",),
+        ("::ffff:127.0.0.1",),
+        ("2002:7f00:1::",),
+        ("93.184.215.14", "127.0.0.1"),
+    ],
+)
+def test_internal_feed_hosts_are_rejected(
+    monkeypatch: pytest.MonkeyPatch, addresses: tuple[str, ...]
+) -> None:
+    def no_network(*args: object, **kwargs: object) -> None:
+        raise AssertionError("接続してはいけません")
+
+    monkeypatch.setattr("socket.getaddrinfo", resolve_to(*addresses))
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", no_network)
+    with pytest.raises(ValueError, match="内部ネットワーク"):
+        read_radar("https://example.org/feed.xml")
+
+
+@pytest.fixture
+def redirect_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """パスの続きを転送先として返すサーバー。テスト中だけ 127.0.0.1 を公開扱いにする。"""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            target = self.path.removeprefix("/to/")
+            if target == self.path:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(FEED.read_bytes())
+                return
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    is_public = feeds._is_public
+    monkeypatch.setattr(feeds, "_is_public", lambda ip: ip == "127.0.0.1" or is_public(ip))
+    monkeypatch.setenv("no_proxy", "*")
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def test_feed_redirects_are_checked(redirect_server: str) -> None:
+    assert len(read_radar(f"{redirect_server}/to/{redirect_server}/feed.xml")) == 4
+    with pytest.raises(ValueError, match="内部ネットワーク"):
+        read_radar(f"{redirect_server}/to/http://169.254.169.254/latest")
+    with pytest.raises(ValueError, match="フィードの接続先"):
+        read_radar(f"{redirect_server}/to/ftp://example.org/feed.xml")
+    with pytest.raises(OSError, match="not allowed"):
+        read_radar(f"{redirect_server}/to/file:///etc/passwd")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"url": False}, "url"),
+        ({"url": 0}, "url"),
+        ({"source_urls": False}, "source_urls"),
+        ({"source_urls": ""}, "source_urls"),
+        ({"text": False, "body": "本文"}, "text"),
+        ({"text": None, "body": 1}, "body"),
+        ({"channel": ""}, "channel"),
+        ({"channel": " "}, "channel"),
+        ({"channel": False}, "channel"),
+        ({"channel": ["x"]}, "channel"),
+    ],
+)
+def test_wrong_types_are_rejected(
+    tmp_path: Path, overrides: dict[str, object], reason: str
+) -> None:
+    result = run_import(tmp_path, [hub_item(**overrides)])
+    assert result.other_channels == 0
+    assert result.rejected[0][1].startswith(reason)
+
+
+def test_blank_text_falls_back_to_body(tmp_path: Path) -> None:
+    result = run_import(tmp_path, [hub_item(text=" \n", body="本文", url="", hashtags=None)])
+    assert load(tmp_path / "queue", result.imported[0])["posts"] == ["本文"]
+
+
+def test_save_failure_does_not_stop_import(tmp_path: Path) -> None:
+    queue = tmp_path / "queue"
+    # 保存できない文字を含む項目は、壊れたファイルを残さずに却下する。
+    result = run_import(tmp_path, [hub_item(id="broken", text="本文\ud800"), hub_item(id="valid")])
+    assert "'broken'" in result.rejected[0][0]
+    assert [draft["meta"]["hub_id"] for draft in list_drafts(queue)] == ["valid"]
+    assert len(list(queue.iterdir())) == 1
+
+
+def test_existing_utm_parameters_are_replaced() -> None:
+    url = "https://example.org/?utm_source=old&lang=ja&utm_source=older&utm_term=keep"
+    assert parse_qs(urlsplit(with_utm(url, Config(), "w1")).query) == {
+        "lang": ["ja"],
+        "utm_term": ["keep"],
+        "utm_source": ["x"],
+        "utm_medium": ["social"],
+        "utm_campaign": ["ai_radar_weekly"],
+        "utm_content": ["w1"],
+    }
+
+
+def test_header_extension_keeps_original_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "metrics.csv"
+    original = f"{OLD_HEADER}\r\n2026-11-01,B,p1,300,200,,3,旧\r\n"
+    path.write_text(original, encoding="utf-8", newline="")
+    path.chmod(0o644)
+    row = {"date": "2026-11-02", "plan": "B", "impressions": "1", "link_clicks": "1"}
+
+    def fail(*args: object) -> None:
+        raise OSError("置換に失敗")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("os.replace", fail)
+        with pytest.raises(OSError, match="置換に失敗"):
+            add(path, row)
+    assert path.read_bytes().decode() == original
+    assert [child.name for child in tmp_path.iterdir()] == ["metrics.csv"]
+    add(path, row)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    assert [child.name for child in tmp_path.iterdir()] == ["metrics.csv"]

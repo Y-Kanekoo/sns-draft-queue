@@ -4,35 +4,29 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
+import sys
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from xml.parsers.expat import ExpatError
 
+from .compliance import (
+    HUB_KIND,
+    RADAR_KIND,
+    find_prohibited,
+    has_disclosure,
+    has_hashtag,
+    normalize_newlines,
+)
 from .config import Config
-from .qa import Article, article_post, read_rss, select_weekly
+from .feeds import check_url, fetch_feed, reject_dtd
+from .qa import Article, article_post, parse_rss, select_weekly
 from .queue import JST, Draft, create_draft, list_drafts, posts_of, save_new
-from .xtext import LIMIT, URL_RE, pack_blocks, weighted_length
+from .xtext import LIMIT, pack_blocks, weighted_length
 
-HUB_KIND = "ai-hub"
-RADAR_KIND = "ai-radar"
-# 体験の捏造と誇大表現。部分一致なので「使ってみたい」なども安全側で却下する。
-PROHIBITED_PHRASES = (
-    "使ってみた",
-    "買ってよかった",
-    "実際に毎日使っています",
-    "絶対稼げる",
-    "完全放置で",
-)
-DISCLOSURE_RE = re.compile(
-    r"(?<!\w)#(?:PR|広告|プロモーション)(?!\w)"
-    r"|[【\[](?:PR|広告|プロモーション)[】\]]"
-    r"|^[ \t]*PR[ \t]*(?::|$)",
-    re.IGNORECASE | re.MULTILINE,
-)
 DISCLOSURE_PREFIX = "#PR\n"
 X_CHANNELS = {"x", "twitter"}
 
@@ -56,21 +50,6 @@ def load_items(path: Path) -> list[object]:
     return items
 
 
-def find_prohibited(text: str) -> list[str]:
-    """空白・全半角・ゼロ幅文字の違いを無視して禁止表現を探す。"""
-    compact = "".join(
-        char
-        for char in unicodedata.normalize("NFKC", text)
-        if not char.isspace() and unicodedata.category(char) != "Cf"
-    )
-    return [phrase for phrase in PROHIBITED_PHRASES if phrase in compact]
-
-
-def has_disclosure(text: str) -> bool:
-    """URL のフラグメントを除いた本文に広告表記があるか調べる。"""
-    return bool(DISCLOSURE_RE.search(unicodedata.normalize("NFKC", URL_RE.sub(" ", text))))
-
-
 def item_key(item: Draft) -> str:
     for name in ("id", "slug"):
         value = item.get(name)
@@ -86,10 +65,24 @@ def read_flag(item: Draft, name: str) -> bool:
     return bool(value)
 
 
-def check_url(value: object, name: str) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"https?://[^\s/]\S*", value):
-        raise ValueError(f"{name} は HTTP(S) URL で指定してください")
-    return value
+def read_text(item: Draft) -> str:
+    for name in ("text", "body"):
+        value = item.get(name)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"{name} は文字列で指定してください")
+        if value.strip():
+            return normalize_newlines(value).strip()
+    raise ValueError("text または body がありません")
+
+
+def read_source_urls(value: object) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("source_urls は URL の配列で指定してください")
+    return [check_url(source, "source_urls") for source in value]
 
 
 def read_hashtags(value: object) -> list[str]:
@@ -118,28 +111,24 @@ def read_scheduled_date(value: object) -> str | None:
 
 def is_x_channel(item: Draft) -> bool:
     channel = item.get("channel")
-    return channel is None or str(channel).strip().lower() in X_CHANNELS
+    if channel is None:
+        return True
+    if not isinstance(channel, str) or not channel.strip():
+        raise ValueError("channel は空でない文字列で指定してください")
+    return channel.strip().lower() in X_CHANNELS
 
 
 def make_hub_draft(item: Draft, today: date, config: Config) -> Draft:
     """1件を検証して下書きにする。規約違反や不正な値は ValueError にする。"""
     key = item_key(item)
-    text = item.get("text") or item.get("body")
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError("text または body がありません")
-    blocks = [text.strip()]
-    url = check_url(item["url"], "url") if item.get("url") else None
+    text = read_text(item)
+    blocks = [text]
+    raw_url = item.get("url")
+    url = None if raw_url is None or raw_url == "" else check_url(raw_url, "url")
     if url and not re.search(re.escape(url) + r"(?![\w/?&=%#.~+-])", text, re.ASCII):
         blocks.append(url)
-    source_urls = item.get("source_urls") or []
-    if not isinstance(source_urls, list):
-        raise ValueError("source_urls は URL の配列で指定してください")
-    sources = [check_url(source, "source_urls") for source in source_urls]
-    tags = [
-        tag
-        for tag in read_hashtags(item.get("hashtags"))
-        if not re.search(re.escape(tag) + r"(?!\w)", text)
-    ]
+    sources = read_source_urls(item.get("source_urls"))
+    tags = [tag for tag in read_hashtags(item.get("hashtags")) if not has_hashtag(text, tag)]
     if tags:
         blocks.append(" ".join(tags))
     is_pr = read_flag(item, "is_pr")
@@ -194,15 +183,15 @@ def import_items(queue_dir: Path, source: Path, today: date, config: Config) -> 
                 continue
             label = f"{index}件目 {item_key(item)!r}"
             draft = make_hub_draft(item, today, config)
-        except ValueError as error:
+            hub_id = cast(Draft, draft["meta"])["hub_id"]
+            posts = tuple(posts_of(draft))
+            if hub_id in known_ids or posts in known_posts:
+                result.duplicates += 1
+                continue
+            save_new(queue_dir, draft)
+        except (ValueError, OSError) as error:
             result.rejected.append((label, str(error)))
             continue
-        hub_id = cast(Draft, draft["meta"])["hub_id"]
-        posts = tuple(posts_of(draft))
-        if hub_id in known_ids or posts in known_posts:
-            result.duplicates += 1
-            continue
-        save_new(queue_dir, draft)
         known_ids.add(hub_id)
         known_posts.add(posts)
         result.imported.append(str(draft["id"]))
@@ -210,21 +199,34 @@ def import_items(queue_dir: Path, source: Path, today: date, config: Config) -> 
 
 
 def read_radar(feed: str) -> list[Article]:
+    content = fetch_feed(feed)
     try:
-        return read_rss(feed)
-    except ET.ParseError as error:
+        reject_dtd(content)
+        parsed = parse_rss(content)
+    except (ET.ParseError, ExpatError, LookupError) as error:
         raise ValueError("フィードを RSS として読み取れません") from error
+    articles = []
+    for article in parsed:
+        try:
+            url = check_url(article.url.strip(), "link")
+        except ValueError as error:
+            # 1件の不正で週刊全体を止めない。URL は認証情報を含み得るため表示しない。
+            print(f"警告: 記事を除外しました: {article.title!r}: {error}", file=sys.stderr)
+            continue
+        articles.append(replace(article, url=url))
+    return articles
 
 
 def with_utm(url: str, config: Config, content: str) -> str:
-    parts = urlsplit(url)
-    query = [
-        *parse_qsl(parts.query, keep_blank_values=True),
-        ("utm_source", config.utm_source),
-        ("utm_medium", config.utm_medium),
-        ("utm_campaign", config.ai_radar_campaign),
-        ("utm_content", content),
-    ]
+    parts = urlsplit(check_url(url, "ai_radar.site_url"))
+    utm = {
+        "utm_source": config.utm_source,
+        "utm_medium": config.utm_medium,
+        "utm_campaign": config.ai_radar_campaign,
+        "utm_content": content,
+    }
+    kept = [pair for pair in parse_qsl(parts.query, keep_blank_values=True) if pair[0] not in utm]
+    query = [*kept, *utm.items()]
     return urlunsplit(parts._replace(query=urlencode(query)))
 
 
@@ -233,9 +235,9 @@ def make_radar_weekly(articles: list[Article], week_end: date, top: int, config:
     if not selected:
         raise ValueError("指定週に記事がありません")
     day = week_end.isoformat()
-    hook = (
-        "PR\n" if config.sponsored else ""
-    ) + f"【AI週刊レーダー】{day}までの7日間から、押さえておきたい{len(selected)}件。"
+    # 承認時は投稿ごとに広告表記を確かめるため、全投稿の先頭に付ける。
+    prefix = "PR\n" if config.sponsored else ""
+    hook = f"{prefix}【AI週刊レーダー】{day}までの7日間から、押さえておきたい{len(selected)}件。"
     topics = list(dict.fromkeys(tag for article in selected for tag in article.tags if tag))
     if topics:
         with_topics = f"{hook}\n主な話題: {'・'.join(topics[:3])}"
@@ -243,8 +245,8 @@ def make_radar_weekly(articles: list[Article], week_end: date, top: int, config:
     site_url = with_utm(config.ai_radar_url, config, day)
     posts = [
         hook,
-        *(article_post(article) for article in selected),
-        f"ほかの新着は ai-radar にまとめています。\n{site_url}",
+        *(prefix + article_post(article, LIMIT - weighted_length(prefix)) for article in selected),
+        f"{prefix}ほかの新着は ai-radar にまとめています。\n{site_url}",
     ]
     meta: Draft = {
         "source": "ai-radar",
