@@ -47,9 +47,10 @@ def pack_blocks(blocks: list[str], limit: int = LIMIT) -> list[str]:
     """段落を順番に詰め、長い段落だけ文単位で分割する。"""
     units: list[str] = []
     for block in blocks:
-        block = block.strip()
-        if not block:
+        if not block.strip():
             continue
+        # 擬似言語の字下げを保つため、行頭の空白は削らない。
+        block = block.replace("\r\n", "\n").replace("\r", "\n").strip("\n").rstrip()
         if weighted_length(block) <= limit:
             units.append(block)
             continue
@@ -71,6 +72,10 @@ def pack_blocks(blocks: list[str], limit: int = LIMIT) -> list[str]:
     posts: list[str] = []
     current = ""
     for unit in units:
+        # 「。」の直後の改行で分割すると、投稿が空行から始まってしまう。
+        unit = unit.strip("\n")
+        if not unit.strip():
+            continue
         candidate = f"{current}\n{unit}" if current else unit
         if weighted_length(candidate) <= limit:
             current = candidate

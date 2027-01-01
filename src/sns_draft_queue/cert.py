@@ -42,6 +42,12 @@ def choose_question(questions: list[Draft], day: date, used_ids: set[str]) -> Dr
     return ranked[0]
 
 
+def _read_code(question: Draft) -> str:
+    """改行だけを整える。1行目から字下げされたコードがあるため、行頭の空白は残す。"""
+    code = str(question.get("code", "")).replace("\r\n", "\n").replace("\r", "\n")
+    return code.strip("\n").rstrip() if code.strip() else ""
+
+
 def make_daily(source: Path, exam: str, day: date, queue_dir: Path, config: Config) -> Draft:
     selected_exam = EXAMS[day.toordinal() % len(EXAMS)] if exam == "all" else exam
     short_name, questions = load_questions(source, selected_exam)
@@ -63,15 +69,16 @@ def make_daily(source: Path, exam: str, day: date, queue_dir: Path, config: Conf
     separator = "&" if "?" in app_url else "?"
     url = f"{app_url}{separator}{params}"
     prefix = "PR\n" if config.sponsored else ""
-    code = str(question.get("code", "")).strip()
+    code = _read_code(question)
     problem = f"【{short_name} 1日1問】\n{question['question']}"
     if question["type"] == "multi" and "つ選べ" not in problem:
         count = len(cast(list[int], question.get("answers", [])))
         problem += f"\n正しいものを{count}つ選べ。"
-    if code:
-        problem += f"\n{code}"
+    # 行の途中で切れないよう、1投稿に収まらないコードは行ごとに渡す。
+    code_blocks = [code] if weighted_length(code) <= LIMIT else code.splitlines()
     sections = [
         prefix + problem,
+        *code_blocks,
         *(
             ["\n".join(choice_lines)]
             if weighted_length("\n".join(choice_lines)) <= LIMIT
