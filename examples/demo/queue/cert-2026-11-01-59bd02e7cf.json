@@ -4,29 +4,29 @@
   "date": "2026-11-01",
   "status": "approved",
   "posts": [
-    "【FE 1日1問】\nA=1、B=0、C=1のとき、(A AND NOT B)の値と、続けてCとのXORを取った値の組合せはどれか。\nA. (0, 1)\nB. (0, 0)\nC. (1, 1)\nD. (1, 0)\n答えはリプ欄/明日\nIPA/JSTQBの公式問題ではなくオリジナル問題です\n自作の学習アプリ: https://fe-study.ykanekoo.workers.dev?utm_source=x&utm_medium=social&utm_campaign=daily_question&utm_content=fe-a-0003\n#基本情報技術者試験 #1日1問"
+    "【FE 1日1問】\nA=1、B=0、C=1のとき、(A AND NOT B)の値と、続けてCとのXORを取った値の組合せはどれか。\nA. (0, 1)\nB. (0, 0)\nC. (1, 1)\nD. (1, 0)\n答えはリプ欄/明日\nIPA/JSTQBとは無関係のオリジナル問題です\n自作の学習アプリ: https://fe-study.ykanekoo.workers.dev/q/fe-a-0003?utm_source=x&utm_medium=social&utm_campaign=daily_question&utm_content=fe-a-0003\n#基本情報技術者試験 #1日1問"
   ],
   "meta": {
     "question_id": "fe-a-0003",
     "exam": "fe",
     "topic": "fe-M01-01",
     "source": "cert-study オリジナル問題",
-    "generated_at": "2027-01-01T22:35:53+09:00",
+    "generated_at": "2027-01-02T05:47:08+09:00",
     "diagram_text": "┌ FE 1日1問 ┐\n│ A=1、B=0、C=1のとき、(A AND NOT B)の値と、続けてCとのXORを取った値の組合せはどれか。\n│ A. (0, 1)\n│ B. (0, 0)\n│ C. (1, 1)\n│ D. (1, 0)\n└ 正解は伏せる ┘",
     "diagram_memo": "画像カードでは正解を載せず、文字の可読性と余白を確認する。※問題はAIの支援で作成し、人手で検証しています"
   },
-  "created_at": "2027-01-01T22:35:53+09:00",
+  "created_at": "2027-01-02T05:47:08+09:00",
   "history": [
     {
-      "at": "2027-01-01T22:35:53+09:00",
+      "at": "2027-01-02T05:47:08+09:00",
       "action": "created",
       "note": ""
     },
     {
-      "at": "2027-01-01T22:35:53+09:00",
+      "at": "2027-01-02T05:47:08+09:00",
       "action": "approved",
       "note": "",
-      "content_sha256": "1187207c9bc6ec3ead76101cba43f2771a44d8693b7b2dbaf00f24942a8144cd"
+      "content_sha256": "f9e7e5f93153896fe1657e89a671304099e5799c23a056ed52f7d5b474545681"
     }
   ],
   "answer_posts": [
