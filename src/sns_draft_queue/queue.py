@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo
 
-from .compliance import check_approval
+from .compliance import check_approval, check_sponsored
 from .xtext import validate_posts
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -180,6 +180,7 @@ def verify_approval(draft: Draft, sponsored: bool = False) -> None:
 
     状態の文字列だけでは、JSON の直接編集と正規の承認を区別できないため。
     """
+    check_sponsored(sponsored)
     if draft.get("status") != "approved":
         raise ValueError("承認済みの下書きだけを公開用に出力できます")
     history = draft.get("history")
@@ -197,13 +198,16 @@ def verify_approval(draft: Draft, sponsored: bool = False) -> None:
     if record["content_sha256"] != approval_digest(draft):
         raise ValueError(f"承認後に内容が変更されています。{REAPPROVE}")
     validate_draft_id(draft.get("id"))
-    if has_placeholder(draft):
-        if record.get("allow_placeholder") is not True:
-            raise ValueError(f"見解のプレースホルダが残っています。{REAPPROVE}")
-        print("警告: 見解のプレースホルダを残して出力します", file=sys.stderr)
+    validate_content(draft)
+    placeholder = has_placeholder(draft)
+    if placeholder and record.get("allow_placeholder") is not True:
+        raise ValueError(f"見解のプレースホルダが残っています。{REAPPROVE}")
     check_approval(
         draft.get("kind"), meta_of(draft), posts_of(draft) + answer_posts_of(draft), sponsored
     )
+    # 検査で拒否する場合に、出力したと誤解させる警告を出さない。
+    if placeholder:
+        print("警告: 見解のプレースホルダを残して出力します", file=sys.stderr)
 
 
 def read_import(path: Path) -> Draft:
@@ -258,22 +262,26 @@ def transition(
     url: str = "",
     sponsored: bool = False,
 ) -> Draft:
+    check_sponsored(sponsored)
     draft = load(queue_dir, draft_id)
     expected = "approved" if action == "posted" else "pending"
     if draft["status"] != expected:
         raise ValueError(f"{action} は {expected} の下書きだけに実行できます")
     record: Draft = {"at": now(), "action": action, "note": note}
-    if action == "approved" and has_placeholder(draft):
-        if not allow_placeholder:
+    if action == "approved":
+        validate_content(draft)
+        placeholder = has_placeholder(draft)
+        if placeholder and not allow_placeholder:
             raise ValueError(
                 "見解のプレースホルダが残っています。編集するか --allow-placeholder を指定してください"
             )
-        print("警告: 見解のプレースホルダを残して承認します", file=sys.stderr)
-        record["allow_placeholder"] = True
-    if action == "approved":
         check_approval(
             draft.get("kind"), meta_of(draft), posts_of(draft) + answer_posts_of(draft), sponsored
         )
+        # 検査で拒否する場合に、承認したと誤解させる警告を出さない。
+        if placeholder:
+            print("警告: 見解のプレースホルダを残して承認します", file=sys.stderr)
+            record["allow_placeholder"] = True
         record["content_sha256"] = approval_digest(draft)
     if action == "posted":
         if not url.startswith("https://x.com/") and not url.startswith("https://twitter.com/"):

@@ -429,6 +429,53 @@ def test_allow_placeholder_is_recorded_only_when_needed(tmp_path: Path) -> None:
     assert "allow_placeholder" not in last_record(approved)
 
 
+@pytest.mark.parametrize("post", [f"ひとこと:{PLACEHOLDER}", f"使ってみた {PLACEHOLDER} #PR"])
+def test_no_placeholder_warning_when_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], post: str
+) -> None:
+    """規約違反で拒否するときは、承認・出力したと読める警告を出さない。"""
+    queue = tmp_path / "queue"
+    draft = create_draft("ai-hub", "2026-11-01", "x", [post], {"is_pr": True})
+    save_new(queue, draft)
+    with pytest.raises(ValueError, match="承認できません"):
+        transition(queue, str(draft["id"]), "approved", allow_placeholder=True)
+    forged = approved_hub(tmp_path / "other")
+    forged["posts"] = [post]
+    last_record(forged).update(allow_placeholder=True, content_sha256=approval_digest(forged))
+    with pytest.raises(ValueError, match="承認できません"):
+        publish(forged, tmp_path / "out")
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"posts": []},
+        {"posts": ["  "]},
+        {"posts": ["あ" * 141]},
+        {"answer_posts": []},
+        {"answer_posts": [""]},
+        {"answer_posts": ["あ" * 141]},
+    ],
+)
+def test_empty_or_too_long_posts_cannot_pass_the_gate(
+    tmp_path: Path, changes: dict[str, object]
+) -> None:
+    queue = tmp_path / "queue"
+    draft = create_draft("cert", "2026-11-01", "x", ["問題"], {})
+    save(queue, {**draft, **changes})
+    draft_id = str(draft["id"])
+    with pytest.raises(ValueError, match="投稿が空|280字"):
+        transition(queue, draft_id, "approved")
+    assert load(queue, draft_id)["status"] == "pending"
+    save(queue, draft)
+    approved = {**transition(queue, draft_id, "approved"), **changes}
+    last_record(approved)["content_sha256"] = approval_digest(approved)
+    with pytest.raises(ValueError, match="投稿が空|280字"):
+        publish(approved, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
 def test_save_keeps_existing_file_when_content_is_not_encodable(tmp_path: Path) -> None:
     draft = create_draft("cert", "2026-11-01", "x", ["問題"], {})
     save_new(tmp_path, draft)
@@ -544,6 +591,25 @@ def test_cli_rejects_malformed_config(
 def test_example_config_matches_defaults() -> None:
     """同梱の設定例のキーが、未知のキーの検査で弾かれない。"""
     assert load_config(Path(__file__).parents[1] / "config.example.toml") == Config()
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+def test_sponsored_argument_must_be_boolean(tmp_path: Path, value: object) -> None:
+    sponsored = cast(bool, value)
+    queue = tmp_path / "queue"
+    draft = create_draft("cert", "2026-11-01", "x", ["問題"], {})
+    save_new(queue, draft)
+    draft_id = str(draft["id"])
+    for action in ("approved", "rejected"):
+        with pytest.raises(ValueError, match="sponsored"):
+            transition(queue, draft_id, action, note="理由", sponsored=sponsored)
+    assert load(queue, draft_id)["status"] == "pending"
+    approved = transition(queue, draft_id, "approved")
+    with pytest.raises(ValueError, match="sponsored"):
+        verify_approval(approved, sponsored)
+    with pytest.raises(ValueError, match="sponsored"):
+        publish(approved, tmp_path / "out", sponsored)
+    assert not (tmp_path / "out").exists()
 
 
 # --- 正規の流れ -------------------------------------------------------------

@@ -81,6 +81,12 @@ def has_hashtag(text: str, tag: str) -> bool:
     return bool(re.search(rf"(?<!\w){name}(?!\w)", _visible_text(text), re.IGNORECASE))
 
 
+def check_sponsored(value: object) -> None:
+    """文字列の "false" などが真として扱われるのを防ぐ。"""
+    if not isinstance(value, bool):
+        raise ValueError("sponsored は true / false で指定してください")
+
+
 def check_approval(
     kind: object, meta: dict[str, object], posts: list[str], sponsored: bool
 ) -> None:

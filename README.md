@@ -145,6 +145,7 @@ uv run sns-queue publish <id>
 `queue approve` は、承認した内容（ID、種別、`meta`、`posts`、`answer_posts`）の SHA-256 を `history` に残します。`publish` は次をすべて確かめ、1つでも満たさなければファイルを作らず終了コード1を返します。
 
 - `history` の最後が正しい形式の承認記録で、そのハッシュが現在の内容と一致する
+- 投稿が空でなく、各投稿が X の重み付き280字以内である
 - 見解のプレースホルダが残っていない（`--allow-placeholder` で承認した記録がある場合は警告を出して続行）
 - 禁止表現と広告表記の検査に、現在の `config.toml` の設定で合格する
 
