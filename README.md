@@ -9,7 +9,7 @@ IT資格「1日1問」（プランB）と QA 週刊ダイジェスト（プラ�
 ## 全体フロー
 
 ```text
-cert-study / qa-radar → 下書き生成 → queue/*.json (pending)
+cert-study / qa-radar / ai_tool_hub / ai-radar → 下書き生成 → queue/*.json (pending)
                                       ↓ notify
                               Discord / outbox
                                       ↓ 人間が確認・編集
@@ -39,6 +39,8 @@ uv run python -m sns_draft_queue --help
 uv run sns-queue cert daily --source ~/Projects/cert-study --exam all --date 2026-11-01
 uv run sns-queue qa weekly --feed https://y-kanekoo.github.io/qa-radar/feed.xml --week-end 2026-11-01 --top 5
 uv run sns-queue qa weekly --db ~/Projects/qa-radar/data/articles.db --week-end 2026-11-01
+uv run sns-queue ai-hub import --input ./sns_queue.json
+uv run sns-queue ai-radar weekly --feed https://y-kanekoo.github.io/ai-radar/feed.xml --week-end 2026-11-01 --top 5
 uv run sns-queue queue list --status pending
 uv run sns-queue queue show <id>
 uv run sns-queue queue edit <id>
@@ -66,6 +68,37 @@ B. …
 ※問題はAIの支援で作成し、人手で検証しています
 ```
 
+### AIツール紹介（ai-hub）と AI 週刊レーダー（ai-radar）
+
+`ai-hub import` は `ai_tool_hub` が書き出した JSON（配列または `{"items": [...]}`）を取り込みます。
+
+```json
+[
+  {
+    "id": "tool-a-pricing",
+    "text": "公式の料金表をもとに3プランを比較しました。",
+    "url": "https://example.org/hub/tool-a",
+    "source_urls": ["https://example.org/official/pricing"],
+    "has_affiliate": true,
+    "hashtags": ["#PR", "#AIツール"],
+    "channel": "x",
+    "scheduled_date": "2026-11-03"
+  }
+]
+```
+
+- 必須は `id`（または `slug`）と `text`（または `body`）だけです。`url` とハッシュタグは本文になければ末尾に足します。`scheduled_date` は下書きの日付になるだけで、予約投稿はしません。
+- `使ってみた`、`買ってよかった`、`実際に毎日使っています`、`絶対稼げる`、`完全放置で` を含む項目は却下します。「使ってみました」「絶対に稼げる」などの活用や、`使って・みた` のように記号や空白で区切った表記も対象です。「使ってみたい」のような願望は却下しません。
+- `is_pr` か `has_affiliate` が true、または `display.sponsored = true` なら、`#PR`、`#広告`、`【PR】`、行頭の `PR` などの広告表記が必要です。なければ却下します。長文を分割するときは、表記のない投稿の先頭に `#PR` を足します。
+- 同じ `id` か同じ投稿文の下書きがあれば、却下済みや投稿済みでもスキップします。`channel` が `x` / `twitter` 以外の項目もスキップします。
+- 却下が1件でもあれば理由を標準エラーに出し、終了コード1を返します。その場合も、問題のない項目は `pending` で保存します。
+- URL は認証情報を含まない HTTP(S) だけを受け付けます。
+- `queue approve` でも、編集後の文面に対して禁止表現と投稿ごとの広告表記を検査し、違反があれば承認しません（`ai-radar` の下書きも対象）。機械で判定できるのは上記の表現だけなので、内容は人が確認してください。
+
+`ai-radar weekly` は RSS の URL かローカルの XML ファイルから週刊の下書きを作ります。期間と記事の選び方は `qa weekly` と同じです。記事には出所と元の URL を付け、`ひとこと` を書くまで承認できません。UTM は計測できる自サイト（`config.toml` の `ai_radar.site_url`）のリンクだけに付け、元記事の URL は変更しません。リンクが HTTP(S) でない記事は警告を出して除外します。`display.sponsored = true` なら全投稿の先頭に `PR` を付けます。記事タイトルに禁止表現が含まれると承認できないため、`queue edit` で直してください。
+
+フィードは 5 MiB までで、DTD を含むものは拒否します。URL を指定した場合は、転送先も含めて内部ネットワークのアドレスに接続しません。
+
 ### Discord Webhook
 
 ```sh
@@ -80,11 +113,14 @@ Discord のチャンネル設定 → 連携サービス → ウェブフック �
 ```sh
 uv run sns-queue metrics add --plan B --date 2026-11-01 --impressions 320 --app-uu 8 --bookmarks 4 --post-id <id>
 uv run sns-queue metrics add --plan A --date 2026-11-01 --impressions 350 --followers 40
+uv run sns-queue metrics add --plan B --date 2026-11-02 --impressions 300 --link-clicks 12 --conversions 1
 uv run sns-queue metrics judge --plan B --start 2026-11-01 --days 30 --today 2026-11-30
 uv run sns-queue metrics judge --plan A --start 2026-11-01 --json
 ```
 
 プランBはアプリ流入 UU 合計 200 以上 **かつ** 表示数のある投稿の平均 300 以上で GO。プランAは期間末までの最新フォロワー数 150 以上 **または** 平均表示数 300 以上で GO。保存率 1% は参考値です。期間中は `PENDING`、データがなければ `NO_DATA`、期間終了後の未達は `NO-GO`。終了コードは順に 0/1/2/3 です。`--json` は機械可読形式です。
+
+`--link-clicks` と `--conversions` は任意です。どちらかの記録が期間内にあれば、`judge` にクリック数、成約数、クリック率（クリック÷表示）、成約率（成約÷クリック）を表示し、`--json` に `monetization` を加えます。率は分子と分母の両方を記録した行だけで計算します。GO/NO-GO の基準には影響しません。旧形式の CSV もそのまま使え、これらの値を初めて記録したときに列を末尾へ追加します。
 
 `examples/demo/metrics/metrics.csv` は **架空のデモ値** で、A と B の各30日分を収録しています。同ディレクトリに B の GO、A の NO-GO、途中日の PENDING をそれぞれテキストと `--json` で保存しています。実測値には使わないでください。表示数の平均など未入力の項目はテキスト表示で「未記録」と示します。
 

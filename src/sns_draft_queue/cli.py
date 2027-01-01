@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Never
 from zoneinfo import ZoneInfo
 
+from .ai_hub import import_items, make_radar_weekly, read_radar
 from .cert import make_daily
 from .config import load_config
 from .metrics import add, exit_code, judge
@@ -34,6 +35,10 @@ def parse_date(value: str) -> date:
 
 def display_metric(value: object) -> str:
     return "未記録" if value is None else str(value)
+
+
+def display_rate(value: float | None) -> str:
+    return "未記録" if value is None else f"{value:.2%}"
 
 
 def parser() -> argparse.ArgumentParser:
@@ -61,6 +66,20 @@ def parser() -> argparse.ArgumentParser:
         "--week-end", type=parse_date, default=datetime.now(ZoneInfo("Asia/Tokyo")).date()
     )
     weekly.add_argument("--top", type=int, default=5)
+
+    ai_hub = commands.add_parser("ai-hub")
+    ai_hub_commands = ai_hub.add_subparsers(dest="subcommand", required=True)
+    hub_import = ai_hub_commands.add_parser("import")
+    hub_import.add_argument("--input", required=True, type=Path)
+
+    ai_radar = commands.add_parser("ai-radar")
+    ai_radar_commands = ai_radar.add_subparsers(dest="subcommand", required=True)
+    radar_weekly = ai_radar_commands.add_parser("weekly")
+    radar_weekly.add_argument("--feed", required=True)
+    radar_weekly.add_argument(
+        "--week-end", type=parse_date, default=datetime.now(ZoneInfo("Asia/Tokyo")).date()
+    )
+    radar_weekly.add_argument("--top", type=int, default=5)
 
     queue = commands.add_parser("queue")
     queue_commands = queue.add_subparsers(dest="subcommand", required=True)
@@ -95,7 +114,7 @@ def parser() -> argparse.ArgumentParser:
     adding.add_argument("--plan", choices=("A", "B"), required=True)
     adding.add_argument("--date", type=parse_date, required=True)
     adding.add_argument("--impressions", type=int, required=True)
-    for name in ("app-uu", "followers", "bookmarks"):
+    for name in ("app-uu", "followers", "bookmarks", "link-clicks", "conversions"):
         adding.add_argument(f"--{name}", type=int)
     adding.add_argument("--post-id", default="")
     adding.add_argument("--note", default="")
@@ -122,6 +141,22 @@ def run(args: argparse.Namespace) -> int:
         draft = make_weekly(articles, args.week_end, args.top, config)
         path = save_new(queue_dir, draft)
         print(f"下書きを保存しました: {path}")
+    elif args.command == "ai-hub":
+        today = datetime.now(ZoneInfo("Asia/Tokyo")).date()
+        outcome = import_items(queue_dir, args.input, today, config)
+        print(
+            f"取込: {len(outcome.imported)}件、重複をスキップ: {outcome.duplicates}件、"
+            f"X以外をスキップ: {outcome.other_channels}件、却下: {len(outcome.rejected)}件"
+        )
+        for draft_id in outcome.imported:
+            print(f"  {draft_id}")
+        for label, reason in outcome.rejected:
+            print(f"却下: {label}: {reason}", file=sys.stderr)
+        return 1 if outcome.rejected else 0
+    elif args.command == "ai-radar":
+        draft = make_radar_weekly(read_radar(args.feed), args.week_end, args.top, config)
+        path = save_new(queue_dir, draft)
+        print(f"下書きを保存しました: {path}")
     elif args.command == "queue":
         if args.subcommand == "import":
             imported, skipped = import_drafts(queue_dir, args.dir)
@@ -145,6 +180,7 @@ def run(args: argparse.Namespace) -> int:
                 getattr(args, "note", getattr(args, "reason", "")),
                 getattr(args, "allow_placeholder", False),
                 getattr(args, "url", ""),
+                config.sponsored,
             )
             print(f"状態を {action} に変更しました")
     elif args.command == "notify":
@@ -165,7 +201,14 @@ def run(args: argparse.Namespace) -> int:
     elif args.command == "metrics":
         path = Path("metrics/metrics.csv")
         if args.subcommand == "add":
-            numeric = ("impressions", "app_uu", "followers", "bookmarks")
+            numeric = (
+                "impressions",
+                "app_uu",
+                "followers",
+                "bookmarks",
+                "link_clicks",
+                "conversions",
+            )
             if any(getattr(args, name) is not None and getattr(args, name) < 0 for name in numeric):
                 raise ValueError("指標には0以上の値を指定してください")
             row = {
@@ -194,6 +237,11 @@ def run(args: argparse.Namespace) -> int:
                 print(
                     f"保存率: {display_metric(result['bookmark_rate'])}（参考目安: {config.bookmark_rate_reference:.0%}）"
                 )
+                kpi = result.get("monetization")
+                if kpi is not None:
+                    print(
+                        f"収益化KPI: リンククリック: {display_metric(kpi['link_clicks'])}、成約: {display_metric(kpi['conversions'])}、クリック率: {display_rate(kpi['click_through_rate'])}、成約率: {display_rate(kpi['conversion_rate'])}"
+                    )
                 if result["result"] == "PENDING":
                     print(
                         f"残り{result['days_remaining']}日、必要ペース: アプリUU/日={display_metric(result['needed_app_uu_per_day'])}、フォロワー/日={display_metric(result['needed_followers_per_day'])}、今後1日1投稿なら平均表示数/投稿={display_metric(result['needed_impressions_per_future_post'])}"

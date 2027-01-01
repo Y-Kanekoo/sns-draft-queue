@@ -32,6 +32,8 @@ class Config:
     answer_hint: str = "答えはリプ欄/明日"
     sponsored: bool = False
     rss_url: str = "https://y-kanekoo.github.io/qa-radar/feed.xml"
+    ai_radar_url: str = "https://y-kanekoo.github.io/ai-radar/"
+    ai_radar_campaign: str = "ai_radar_weekly"
     b_app_uu: int = 200
     b_avg_impressions: int = 300
     a_followers: int = 150
@@ -48,6 +50,7 @@ def load_config(path: Path = Path("config.toml")) -> Config:
     utm = raw.get("utm", {})
     display = raw.get("display", {})
     qa = raw.get("qa", {})
+    ai_radar = raw.get("ai_radar", {})
     metrics = raw.get("metrics", {})
     default = Config()
     return Config(
@@ -65,6 +68,8 @@ def load_config(path: Path = Path("config.toml")) -> Config:
         answer_hint=display.get("answer_hint", default.answer_hint),
         sponsored=display.get("sponsored", default.sponsored),
         rss_url=qa.get("rss_url", default.rss_url),
+        ai_radar_url=ai_radar.get("site_url", default.ai_radar_url),
+        ai_radar_campaign=ai_radar.get("campaign", default.ai_radar_campaign),
         b_app_uu=metrics.get("b_app_uu", default.b_app_uu),
         b_avg_impressions=metrics.get("b_avg_impressions", default.b_avg_impressions),
         a_followers=metrics.get("a_followers", default.a_followers),

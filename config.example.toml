@@ -19,6 +19,10 @@ sponsored = false
 [qa]
 rss_url = "https://y-kanekoo.github.io/qa-radar/feed.xml"
 
+[ai_radar]
+site_url = "https://y-kanekoo.github.io/ai-radar/"
+campaign = "ai_radar_weekly"
+
 [metrics]
 b_app_uu = 200
 b_avg_impressions = 300
