@@ -110,11 +110,14 @@ Discord のチャンネル設定 → 連携サービス → ウェブフック �
 ```sh
 uv run sns-queue metrics add --plan B --date 2026-11-01 --impressions 320 --app-uu 8 --bookmarks 4 --post-id <id>
 uv run sns-queue metrics add --plan A --date 2026-11-01 --impressions 350 --followers 40
+uv run sns-queue metrics add --plan B --date 2026-11-02 --impressions 300 --link-clicks 12 --conversions 1
 uv run sns-queue metrics judge --plan B --start 2026-11-01 --days 30 --today 2026-11-30
 uv run sns-queue metrics judge --plan A --start 2026-11-01 --json
 ```
 
 プランBはアプリ流入 UU 合計 200 以上 **かつ** 表示数のある投稿の平均 300 以上で GO。プランAは期間末までの最新フォロワー数 150 以上 **または** 平均表示数 300 以上で GO。保存率 1% は参考値です。期間中は `PENDING`、データがなければ `NO_DATA`、期間終了後の未達は `NO-GO`。終了コードは順に 0/1/2/3 です。`--json` は機械可読形式です。
+
+`--link-clicks` と `--conversions` は任意です。どちらかの記録が期間内にあれば、`judge` にクリック数、成約数、クリック率（クリック÷表示）、成約率（成約÷クリック）を表示し、`--json` に `monetization` を加えます。率は分子と分母の両方を記録した行だけで計算します。GO/NO-GO の基準には影響しません。旧形式の CSV もそのまま使え、これらの値を初めて記録したときに列を末尾へ追加します。
 
 `examples/demo/metrics/metrics.csv` は **架空のデモ値** で、A と B の各30日分を収録しています。同ディレクトリに B の GO、A の NO-GO、途中日の PENDING をそれぞれテキストと `--json` で保存しています。実測値には使わないでください。表示数の平均など未入力の項目はテキスト表示で「未記録」と示します。
 

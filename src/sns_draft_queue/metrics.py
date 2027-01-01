@@ -3,13 +3,34 @@
 from __future__ import annotations
 
 import csv
+import io
+import os
 from datetime import date, timedelta
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from .config import Config
 
-FIELDS = ("date", "plan", "post_id", "impressions", "app_uu", "followers", "bookmarks", "note")
+# 旧形式の CSV と列位置を揃えるため、収益化の列は末尾に置く。
+MONETIZATION_FIELDS = ("link_clicks", "conversions")
+FIELDS = (
+    "date",
+    "plan",
+    "post_id",
+    "impressions",
+    "app_uu",
+    "followers",
+    "bookmarks",
+    "note",
+    *MONETIZATION_FIELDS,
+)
+
+
+class Monetization(TypedDict):
+    link_clicks: int | None
+    conversions: int | None
+    click_through_rate: float | None
+    conversion_rate: float | None
 
 
 class Judgment(TypedDict):
@@ -26,16 +47,40 @@ class Judgment(TypedDict):
     needed_app_uu_per_day: float | None
     needed_followers_per_day: float | None
     needed_impressions_per_future_post: float | None
+    monetization: NotRequired[Monetization]
+
+
+def read_header(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    with path.open(encoding="utf-8", newline="") as stream:
+        return next(csv.reader(stream), [])
+
+
+def extend_header(path: Path, header: list[str]) -> None:
+    """既存の行を保ったまま列を増やす。途中で失敗しても元のファイルを残す。"""
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=header, restval="")
+    writer.writeheader()
+    writer.writerows(read(path))
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(buffer.getvalue(), encoding="utf-8", newline="")
+    os.replace(temporary, path)
 
 
 def add(path: Path, row: dict[str, str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    exists = path.is_file() and path.stat().st_size > 0
+    existing = read_header(path)
+    header = existing or list(FIELDS)
+    missing = [field for field in FIELDS if field not in header and row.get(field)]
+    if missing:
+        header = [*header, *missing]
+        extend_header(path, header)
     with path.open("a", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=FIELDS)
-        if not exists:
+        writer = csv.DictWriter(stream, fieldnames=header)
+        if not existing:
             writer.writeheader()
-        writer.writerow({field: row.get(field, "") for field in FIELDS})
+        writer.writerow({field: row.get(field, "") for field in header})
 
 
 def read(path: Path) -> list[dict[str, str]]:
@@ -43,6 +88,39 @@ def read(path: Path) -> list[dict[str, str]]:
         return []
     with path.open(encoding="utf-8", newline="") as stream:
         return list(csv.DictReader(stream))
+
+
+def summarize_monetization(rows: list[dict[str, str]]) -> Monetization | None:
+    """率は分子と分母の両方がある行だけで計算する。どちらの指標も未記録なら None。"""
+
+    def value(row: dict[str, str], name: str) -> int | None:
+        # 旧形式の CSV には列そのものがない。
+        return int(row[name]) if row.get(name) else None
+
+    def total(name: str) -> int | None:
+        recorded = [number for row in rows if (number := value(row, name)) is not None]
+        return sum(recorded) if recorded else None
+
+    def rate(numerator: str, denominator: str) -> float | None:
+        pairs = [
+            (top, bottom)
+            for row in rows
+            if (top := value(row, numerator)) is not None
+            and (bottom := value(row, denominator)) is not None
+        ]
+        base = sum(bottom for _, bottom in pairs)
+        return sum(top for top, _ in pairs) / base if base else None
+
+    clicks = total("link_clicks")
+    conversions = total("conversions")
+    if clicks is None and conversions is None:
+        return None
+    return Monetization(
+        link_clicks=clicks,
+        conversions=conversions,
+        click_through_rate=rate("link_clicks", "impressions"),
+        conversion_rate=rate("conversions", "link_clicks"),
+    )
 
 
 def judge(path: Path, plan: str, start: date, days: int, today: date, config: Config) -> Judgment:
@@ -96,7 +174,7 @@ def judge(path: Path, plan: str, start: date, days: int, today: date, config: Co
             or (average is not None and average >= config.a_avg_impressions)
             else "NO-GO"
         )
-    return Judgment(
+    judgment = Judgment(
         result=result,
         plan=plan,
         start=start.isoformat(),
@@ -115,6 +193,10 @@ def judge(path: Path, plan: str, start: date, days: int, today: date, config: Co
         else None,
         needed_impressions_per_future_post=future_impressions,
     )
+    monetization = summarize_monetization(rows)
+    if monetization is not None:
+        judgment["monetization"] = monetization
+    return judgment
 
 
 def exit_code(result: str) -> int:

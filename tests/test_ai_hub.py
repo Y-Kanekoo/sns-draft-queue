@@ -20,11 +20,13 @@ from sns_draft_queue.ai_hub import (
 )
 from sns_draft_queue.cli import main
 from sns_draft_queue.config import Config, load_config
+from sns_draft_queue.metrics import add, judge, read
 from sns_draft_queue.queue import PLACEHOLDER, edit, list_drafts, load, transition
 from sns_draft_queue.xtext import weighted_length
 
 FEED = Path(__file__).parent / "fixtures/ai-radar-feed.xml"
 TODAY = date(2026, 11, 1)
+OLD_HEADER = "date,plan,post_id,impressions,app_uu,followers,bookmarks,note"
 
 
 def hub_item(**overrides: object) -> dict[str, object]:
@@ -353,3 +355,81 @@ def test_cli_radar_requires_human_comment(
     monkeypatch.setenv("EDITOR", f"{sys.executable} {editor}")
     edit(queue, draft_id)
     assert run_cli(monkeypatch, "queue", "approve", draft_id) == 0
+
+
+def test_old_metrics_csv_is_unchanged_without_new_values(tmp_path: Path) -> None:
+    path = tmp_path / "metrics.csv"
+    path.write_text(f"{OLD_HEADER}\r\n2026-11-01,B,p1,300,200,,3,旧\r\n", encoding="utf-8")
+    add(path, {"date": "2026-11-02", "plan": "B", "impressions": "300", "app_uu": "1"})
+    assert path.read_text(encoding="utf-8").splitlines() == [
+        OLD_HEADER,
+        "2026-11-01,B,p1,300,200,,3,旧",
+        "2026-11-02,B,,300,1,,,",
+    ]
+    result = judge(path, "B", TODAY, 30, date(2026, 11, 30), Config())
+    assert result["result"] == "GO"
+    assert "monetization" not in result
+
+
+def test_old_metrics_csv_gains_columns_and_keeps_rows(tmp_path: Path) -> None:
+    path = tmp_path / "metrics.csv"
+    path.write_text(f'{OLD_HEADER}\r\n2026-11-01,B,p1,300,200,,3,"旧, メモ"\r\n', encoding="utf-8")
+    add(
+        path,
+        {
+            "date": "2026-11-02",
+            "plan": "B",
+            "impressions": "400",
+            "link_clicks": "20",
+            "conversions": "1",
+        },
+    )
+    rows = read(path)
+    assert path.read_text(encoding="utf-8").splitlines()[0] == (
+        OLD_HEADER + ",link_clicks,conversions"
+    )
+    assert rows[0]["note"] == "旧, メモ"
+    assert rows[0]["link_clicks"] == ""
+    assert [child.name for child in tmp_path.iterdir()] == ["metrics.csv"]
+    result = judge(path, "B", TODAY, 30, date(2026, 11, 30), Config())
+    # クリック未記録の 300 表示は、クリック率の分母に含めない。
+    assert result["monetization"] == {
+        "link_clicks": 20,
+        "conversions": 1,
+        "click_through_rate": 0.05,
+        "conversion_rate": 0.05,
+    }
+    assert (result["rows"], result["app_uu"], result["result"]) == (2, 200, "GO")
+
+
+def test_zero_and_partial_monetization_values(tmp_path: Path) -> None:
+    path = tmp_path / "metrics.csv"
+    add(path, {"date": "2026-11-01", "plan": "B", "impressions": "0", "link_clicks": "0"})
+    result = judge(path, "B", TODAY, 30, date(2026, 11, 30), Config())
+    assert result["monetization"] == {
+        "link_clicks": 0,
+        "conversions": None,
+        "click_through_rate": None,
+        "conversion_rate": None,
+    }
+
+
+def test_cli_monetization_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    base = ("metrics", "add", "--plan", "B", "--date", "2026-11-01", "--impressions", "300")
+    judging = ("metrics", "judge", "--plan", "B", "--start", "2026-11-01", "--today", "2026-11-30")
+    assert run_cli(monkeypatch, *base, "--app-uu", "200") == 0
+    assert run_cli(monkeypatch, *judging) == 0
+    assert "収益化KPI" not in capsys.readouterr().out
+    assert run_cli(monkeypatch, *base, "--link-clicks", "12", "--conversions", "3") == 0
+    capsys.readouterr()
+    assert run_cli(monkeypatch, *judging) == 0
+    assert (
+        "収益化KPI: リンククリック: 12、成約: 3、クリック率: 4.00%、成約率: 25.00%"
+        in capsys.readouterr().out
+    )
+    assert run_cli(monkeypatch, *judging, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["monetization"]["conversions"] == 3
+    assert run_cli(monkeypatch, *base, "--link-clicks", "-1") == 1

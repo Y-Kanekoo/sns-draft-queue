@@ -37,6 +37,10 @@ def display_metric(value: object) -> str:
     return "未記録" if value is None else str(value)
 
 
+def display_rate(value: float | None) -> str:
+    return "未記録" if value is None else f"{value:.2%}"
+
+
 def parser() -> argparse.ArgumentParser:
     root = JapaneseParser(prog="sns-queue", description="承認付き SNS 下書きキュー")
     root.add_argument("--config", type=Path, default=Path("config.toml"))
@@ -110,7 +114,7 @@ def parser() -> argparse.ArgumentParser:
     adding.add_argument("--plan", choices=("A", "B"), required=True)
     adding.add_argument("--date", type=parse_date, required=True)
     adding.add_argument("--impressions", type=int, required=True)
-    for name in ("app-uu", "followers", "bookmarks"):
+    for name in ("app-uu", "followers", "bookmarks", "link-clicks", "conversions"):
         adding.add_argument(f"--{name}", type=int)
     adding.add_argument("--post-id", default="")
     adding.add_argument("--note", default="")
@@ -196,7 +200,14 @@ def run(args: argparse.Namespace) -> int:
     elif args.command == "metrics":
         path = Path("metrics/metrics.csv")
         if args.subcommand == "add":
-            numeric = ("impressions", "app_uu", "followers", "bookmarks")
+            numeric = (
+                "impressions",
+                "app_uu",
+                "followers",
+                "bookmarks",
+                "link_clicks",
+                "conversions",
+            )
             if any(getattr(args, name) is not None and getattr(args, name) < 0 for name in numeric):
                 raise ValueError("指標には0以上の値を指定してください")
             row = {
@@ -225,6 +236,11 @@ def run(args: argparse.Namespace) -> int:
                 print(
                     f"保存率: {display_metric(result['bookmark_rate'])}（参考目安: {config.bookmark_rate_reference:.0%}）"
                 )
+                kpi = result.get("monetization")
+                if kpi is not None:
+                    print(
+                        f"収益化KPI: リンククリック: {display_metric(kpi['link_clicks'])}、成約: {display_metric(kpi['conversions'])}、クリック率: {display_rate(kpi['click_through_rate'])}、成約率: {display_rate(kpi['conversion_rate'])}"
+                    )
                 if result["result"] == "PENDING":
                     print(
                         f"残り{result['days_remaining']}日、必要ペース: アプリUU/日={display_metric(result['needed_app_uu_per_day'])}、フォロワー/日={display_metric(result['needed_followers_per_day'])}、今後1日1投稿なら平均表示数/投稿={display_metric(result['needed_impressions_per_future_post'])}"
