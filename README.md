@@ -9,7 +9,7 @@ IT資格「1日1問」（プランB）と QA 週刊ダイジェスト（プラ�
 ## 全体フロー
 
 ```text
-cert-study / qa-radar → 下書き生成 → queue/*.json (pending)
+cert-study / qa-radar / ai_tool_hub / ai-radar → 下書き生成 → queue/*.json (pending)
                                       ↓ notify
                               Discord / outbox
                                       ↓ 人間が確認・編集
@@ -39,6 +39,8 @@ uv run python -m sns_draft_queue --help
 uv run sns-queue cert daily --source ~/Projects/cert-study --exam all --date 2026-11-01
 uv run sns-queue qa weekly --feed https://y-kanekoo.github.io/qa-radar/feed.xml --week-end 2026-11-01 --top 5
 uv run sns-queue qa weekly --db ~/Projects/qa-radar/data/articles.db --week-end 2026-11-01
+uv run sns-queue ai-hub import --input ./sns_queue.json
+uv run sns-queue ai-radar weekly --feed https://y-kanekoo.github.io/ai-radar/feed.xml --week-end 2026-11-01 --top 5
 uv run sns-queue queue list --status pending
 uv run sns-queue queue show <id>
 uv run sns-queue queue edit <id>
@@ -65,6 +67,34 @@ B. …
 …
 ※問題はAIの支援で作成し、人手で検証しています
 ```
+
+### AIツール紹介（ai-hub）と AI 週刊レーダー（ai-radar）
+
+`ai-hub import` は `ai_tool_hub` が書き出した JSON（配列または `{"items": [...]}`）を取り込みます。
+
+```json
+[
+  {
+    "id": "tool-a-pricing",
+    "text": "公式の料金表をもとに3プランを比較しました。",
+    "url": "https://example.org/hub/tool-a",
+    "source_urls": ["https://example.org/official/pricing"],
+    "has_affiliate": true,
+    "hashtags": ["#PR", "#AIツール"],
+    "channel": "x",
+    "scheduled_date": "2026-11-03"
+  }
+]
+```
+
+- 必須は `id`（または `slug`）と `text`（または `body`）だけです。`url` とハッシュタグは本文になければ末尾に足します。`scheduled_date` は下書きの日付になるだけで、予約投稿はしません。
+- `使ってみた`、`買ってよかった`、`実際に毎日使っています`、`絶対稼げる`、`完全放置で` を含む項目は却下します。部分一致なので「使ってみたい」も却下します。
+- `is_pr` か `has_affiliate` が true、または `display.sponsored = true` なら、`#PR`、`#広告`、`【PR】`、行頭の `PR` などの広告表記が必要です。なければ却下します。長文を分割するときは、表記のない投稿の先頭に `#PR` を足します。
+- 同じ `id` か同じ投稿文の下書きがあれば、却下済みや投稿済みでもスキップします。`channel` が `x` / `twitter` 以外の項目もスキップします。
+- 却下が1件でもあれば理由を標準エラーに出し、終了コード1を返します。その場合も、問題のない項目は `pending` で保存します。
+- 検査は取り込み時だけです。`queue edit` で直した後の表現と広告表記は、承認時に人が確認してください。
+
+`ai-radar weekly` は RSS の URL かローカルの XML ファイルから週刊の下書きを作ります。期間と記事の選び方は `qa weekly` と同じです。記事には出所と元の URL を付け、`ひとこと` を書くまで承認できません。UTM は計測できる自サイト（`config.toml` の `ai_radar.site_url`）のリンクだけに付け、元記事の URL は変更しません。
 
 ### Discord Webhook
 

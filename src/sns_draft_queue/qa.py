@@ -132,6 +132,24 @@ def select_weekly(articles: list[Article], week_end: date, top: int) -> list[Art
     return selected
 
 
+def article_post(article: Article) -> str:
+    """記事1件を、出所・リンク・見解欄を残したまま1投稿に収める。"""
+    suffix = f"\n出所: {article.source}\n{article.url}\nひとこと:{PLACEHOLDER}"
+    title = article.title
+    if weighted_length(title + suffix) > 280:
+        budget = 280 - weighted_length(suffix) - weighted_length("…")
+        title = ""
+        for char in article.title:
+            if weighted_length(title + char) > budget:
+                break
+            title += char
+        title += "…"
+    post = title + suffix
+    if weighted_length(post) > 280:
+        raise ValueError(f"出所とリンクが1投稿に収まりません: {article.guid}")
+    return post
+
+
 def make_weekly(articles: list[Article], week_end: date, top: int, config: Config) -> Draft:
     selected = select_weekly(articles, week_end, top)
     if not selected:
@@ -149,22 +167,7 @@ def make_weekly(articles: list[Article], week_end: date, top: int, config: Confi
             prefix
             + f"【QA週刊ダイジェスト】{week_end.isoformat()}までの7日間。注目記事{len(selected)}件。主な話題: QAの新着記事。"
         )
-    posts = [intro]
-    for article in selected:
-        suffix = f"\n出所: {article.source}\n{article.url}\nひとこと:{PLACEHOLDER}"
-        title = article.title
-        if weighted_length(title + suffix) > 280:
-            budget = 280 - weighted_length(suffix) - weighted_length("…")
-            title = ""
-            for char in article.title:
-                if weighted_length(title + char) > budget:
-                    break
-                title += char
-            title += "…"
-        post = title + suffix
-        if weighted_length(post) > 280:
-            raise ValueError(f"出所とリンクが1投稿に収まりません: {article.guid}")
-        posts.append(post)
+    posts = [intro, *(article_post(article) for article in selected)]
     posts.append(f"qa-radar の RSS: {config.rss_url}")
     metadata: Draft = {
         "article_guids": [article.guid for article in selected],

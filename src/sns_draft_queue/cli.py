@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Never
 from zoneinfo import ZoneInfo
 
+from .ai_hub import import_items, make_radar_weekly, read_radar
 from .cert import make_daily
 from .config import load_config
 from .metrics import add, exit_code, judge
@@ -61,6 +62,20 @@ def parser() -> argparse.ArgumentParser:
         "--week-end", type=parse_date, default=datetime.now(ZoneInfo("Asia/Tokyo")).date()
     )
     weekly.add_argument("--top", type=int, default=5)
+
+    ai_hub = commands.add_parser("ai-hub")
+    ai_hub_commands = ai_hub.add_subparsers(dest="subcommand", required=True)
+    hub_import = ai_hub_commands.add_parser("import")
+    hub_import.add_argument("--input", required=True, type=Path)
+
+    ai_radar = commands.add_parser("ai-radar")
+    ai_radar_commands = ai_radar.add_subparsers(dest="subcommand", required=True)
+    radar_weekly = ai_radar_commands.add_parser("weekly")
+    radar_weekly.add_argument("--feed", required=True)
+    radar_weekly.add_argument(
+        "--week-end", type=parse_date, default=datetime.now(ZoneInfo("Asia/Tokyo")).date()
+    )
+    radar_weekly.add_argument("--top", type=int, default=5)
 
     queue = commands.add_parser("queue")
     queue_commands = queue.add_subparsers(dest="subcommand", required=True)
@@ -120,6 +135,22 @@ def run(args: argparse.Namespace) -> int:
     elif args.command == "qa":
         articles = read_rss(args.feed) if args.feed else read_db(args.db)
         draft = make_weekly(articles, args.week_end, args.top, config)
+        path = save_new(queue_dir, draft)
+        print(f"下書きを保存しました: {path}")
+    elif args.command == "ai-hub":
+        today = datetime.now(ZoneInfo("Asia/Tokyo")).date()
+        outcome = import_items(queue_dir, args.input, today, config)
+        print(
+            f"取込: {len(outcome.imported)}件、重複をスキップ: {outcome.duplicates}件、"
+            f"X以外をスキップ: {outcome.other_channels}件、却下: {len(outcome.rejected)}件"
+        )
+        for draft_id in outcome.imported:
+            print(f"  {draft_id}")
+        for label, reason in outcome.rejected:
+            print(f"却下: {label}: {reason}", file=sys.stderr)
+        return 1 if outcome.rejected else 0
+    elif args.command == "ai-radar":
+        draft = make_radar_weekly(read_radar(args.feed), args.week_end, args.top, config)
         path = save_new(queue_dir, draft)
         print(f"下書きを保存しました: {path}")
     elif args.command == "queue":
