@@ -17,6 +17,7 @@ from sns_draft_queue.queue import (
     Draft,
     approval_digest,
     create_draft,
+    import_drafts,
     load,
     save,
     save_new,
@@ -41,6 +42,50 @@ def approved_hub(queue: Path, text: str = "料金を比較しました。 #PR", 
 
 def last_record(draft: Draft) -> Draft:
     return cast(list[Draft], draft["history"])[-1]
+
+
+# --- queue import -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "status", ["approved", "posted", "rejected", "Pending", "", None, ["pending"]]
+)
+def test_import_accepts_only_pending(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: object,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    draft = create_draft("cert", "2026-11-01", "x", ["問題"], {}, ["解答"])
+    draft["status"] = status
+    draft["history"] = [FORGED_APPROVAL]
+    save_new(tmp_path / "artifact", draft)
+    assert run_cli(monkeypatch, "queue", "import", "artifact") == 1
+    assert "pending の下書きだけ" in capsys.readouterr().err
+    assert not (tmp_path / "queue").exists()
+
+
+def test_import_rejects_missing_status(tmp_path: Path) -> None:
+    draft = create_draft("cert", "2026-11-01", "x", ["問題"], {})
+    del draft["status"]
+    save_new(tmp_path / "artifact", draft)
+    with pytest.raises(ValueError, match="pending の下書きだけ"):
+        import_drafts(tmp_path / "queue", tmp_path / "artifact")
+
+
+def test_import_discards_forged_history(tmp_path: Path) -> None:
+    queue = tmp_path / "queue"
+    draft = create_draft("cert", "2026-11-01", "x", ["問題"], {})
+    draft["history"] = [{**FORGED_APPROVAL, "content_sha256": approval_digest(draft)}]
+    save_new(tmp_path / "artifact", draft)
+    assert import_drafts(queue, tmp_path / "artifact") == (1, 0)
+    imported = load(queue, str(draft["id"]))
+    assert [record["action"] for record in cast(list[Draft], imported["history"])] == ["imported"]
+    # 取り込み後に状態だけを書き換えても、持ち込んだ承認記録は使えない。
+    imported["status"] = "approved"
+    with pytest.raises(ValueError, match="承認記録がありません"):
+        publish(imported, tmp_path / "out")
 
 
 # --- publish ----------------------------------------------------------------

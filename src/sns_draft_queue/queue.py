@@ -165,6 +165,7 @@ def verify_approval(draft: Draft, sponsored: bool = False) -> None:
 
 
 def import_drafts(queue_dir: Path, source_dir: Path) -> tuple[int, int]:
+    """pending の下書きだけを取り込む。承認は必ずこのキューで行う。"""
     if not source_dir.is_dir():
         raise ValueError(f"取込元ディレクトリが見つかりません: {source_dir}")
     imported = skipped = 0
@@ -172,14 +173,16 @@ def import_drafts(queue_dir: Path, source_dir: Path) -> tuple[int, int]:
         draft = cast(Draft, json.loads(path.read_text(encoding="utf-8")))
         if not isinstance(draft, dict) or draft.get("id") != path.stem:
             raise ValueError(f"下書きIDとファイル名が一致しません: {path.name}")
-        if draft.get("status") not in {"pending", "approved", "rejected", "posted"}:
-            raise ValueError(f"下書き状態が不正です: {path.name}")
+        if draft.get("status") != "pending":
+            raise ValueError(f"取り込めるのは pending の下書きだけです: {path.name}")
         validate_posts(posts_of(draft))
         if "answer_posts" in draft:
             validate_posts(answer_posts_of(draft))
         if (queue_dir / path.name).exists():
             skipped += 1
             continue
+        # 取込元の履歴は検証できないため引き継がず、取り込みの記録から始める。
+        draft["history"] = [{"at": now(), "action": "imported", "note": ""}]
         save_new(queue_dir, draft)
         imported += 1
     return imported, skipped
