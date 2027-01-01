@@ -160,7 +160,7 @@ uv run sns-queue publish <id>
 
 - X の [Automation rules](https://help.x.com/en/rules-and-policies/x-automation) と [Original Content Rewards](https://help.x.com/en/using-x/original-content-rewards) の最新条件を投稿前に確認してください。後者では自動的に作成**または**投稿されたコンテンツを報酬対象外としています。人間が独自性と正確さを確認して投稿します。
 - 案件・広告の場合は `config.toml` の `display.sponsored = true` に設定し、先頭に `PR` を付けます。表示要否は [消費者庁のステルスマーケティング規制](https://www.caa.go.jp/policies/policy/representation/fair_labeling/stealth_marketing/) を確認してください。
-- AI 支援と人手検証の表記を解答投稿・図解メモに含めます。IPA/JSTQB の公式問題ではない旨も明記します。IPA の[過去問題利用条件](https://www.ipa.go.jp/shiken/mondai-kaiotu/index.html)は公表済み問題の利用を認めていますが、著作権と出典明記などの留意点があります。JSTQB の[公開資料](https://www.jstqb.jp/)も個別条件を確認してください。このツールが扱うのは `cert-study` の `verified` かつ `original` の選択式問題だけです。
+- AI 支援と人手検証の表記を解答投稿・図解メモに含めます。IPA/JSTQB とは無関係のオリジナル問題である旨も明記します。IPA の[過去問題利用条件](https://www.ipa.go.jp/shiken/mondai-kaiotu/index.html)は公表済み問題の利用を認めていますが、著作権と出典明記などの留意点があります。JSTQB の[公開資料](https://www.jstqb.jp/)も個別条件を確認してください。このツールが扱うのは `cert-study` の `verified` かつ `original` の選択式問題だけです。
 - QA 記事はタイトル、出所、リンクと自分の短い見解だけを紹介し、本文は転載しません。引用が必要な場合は個別に引用要件と原著者の利用条件を確認してください。
 
 ## 設計判断

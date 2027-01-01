@@ -53,7 +53,7 @@ class Config:
     )
     app_label: str = "自作の学習アプリ"
     ai_label: str = "※問題はAIの支援で作成し、人手で検証しています"
-    original_label: str = "IPA/JSTQBの公式問題ではなくオリジナル問題です"
+    original_label: str = "IPA/JSTQBとは無関係のオリジナル問題です"
     answer_hint: str = "答えはリプ欄/明日"
     sponsored: bool = False
     rss_url: str = "https://y-kanekoo.github.io/qa-radar/feed.xml"
