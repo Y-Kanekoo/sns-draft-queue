@@ -15,6 +15,8 @@ ai_label = "※問題はAIの支援で作成し、人手で検証しています
 original_label = "IPA/JSTQBとは無関係のオリジナル問題です"
 answer_hint = "答えはリプ欄/明日"
 sponsored = false
+# "ssr" は問題別ページ /q/<id>、"app" は学習アプリのトップへリンクする。
+cert_url_style = "ssr"
 
 [qa]
 rss_url = "https://y-kanekoo.github.io/qa-radar/feed.xml"

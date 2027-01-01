@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_CONFIG_PATH = Path("config.toml")
+# ssr は問題ごとのページ（/q/<id>）、app は学習アプリのトップへリンクする。
+CERT_URL_STYLES = ("ssr", "app")
 # apps と display.hashtags のキーは試験名なので、Config の既定値と照合する。
 SECTION_KEYS = {
     "utm": {"source", "medium", "campaign"},
@@ -19,6 +21,7 @@ SECTION_KEYS = {
         "original_label",
         "answer_hint",
         "sponsored",
+        "cert_url_style",
     },
     "qa": {"rss_url"},
     "ai_radar": {"site_url", "campaign"},
@@ -30,6 +33,14 @@ SECTION_KEYS = {
         "bookmark_rate_reference",
     },
 }
+
+
+def check_cert_url_style(value: object) -> None:
+    """未知の方式を、黙って別の URL に読み替えずに拒否する。"""
+    if value not in CERT_URL_STYLES:
+        raise ValueError(
+            f"display.cert_url_style は {' / '.join(CERT_URL_STYLES)} で指定してください"
+        )
 
 
 @dataclass(frozen=True)
@@ -56,6 +67,7 @@ class Config:
     original_label: str = "IPA/JSTQBとは無関係のオリジナル問題です"
     answer_hint: str = "答えはリプ欄/明日"
     sponsored: bool = False
+    cert_url_style: str = "ssr"
     rss_url: str = "https://y-kanekoo.github.io/qa-radar/feed.xml"
     ai_radar_url: str = "https://y-kanekoo.github.io/ai-radar/"
     ai_radar_campaign: str = "ai_radar_weekly"
@@ -64,6 +76,9 @@ class Config:
     a_followers: int = 150
     a_avg_impressions: int = 300
     bookmark_rate_reference: float = 0.01
+
+    def __post_init__(self) -> None:
+        check_cert_url_style(self.cert_url_style)
 
 
 def _reject_unknown(table: dict[str, Any], known: Collection[str], prefix: str = "") -> None:
@@ -100,6 +115,9 @@ def _check_values(tables: dict[str, dict[str, Any]]) -> None:
                     raise ValueError(f"{name} は数値で指定してください")
             elif name != "display.hashtags" and not isinstance(value, str):
                 raise ValueError(f"{name} は文字列で指定してください")
+            # 型の検査を素通りさせないよう、上の分岐には混ぜない。
+            if name == "display.cert_url_style":
+                check_cert_url_style(value)
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -137,6 +155,7 @@ def load_config(path: Path | None = None) -> Config:
         original_label=display.get("original_label", default.original_label),
         answer_hint=display.get("answer_hint", default.answer_hint),
         sponsored=display.get("sponsored", default.sponsored),
+        cert_url_style=display.get("cert_url_style", default.cert_url_style),
         rss_url=qa.get("rss_url", default.rss_url),
         ai_radar_url=ai_radar.get("site_url", default.ai_radar_url),
         ai_radar_campaign=ai_radar.get("campaign", default.ai_radar_campaign),
