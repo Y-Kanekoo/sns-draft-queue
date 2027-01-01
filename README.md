@@ -44,6 +44,7 @@ uv run sns-queue qa weekly --db ~/Projects/qa-radar/data/articles.db --week-end 
 uv run sns-queue ai-hub import --input ./sns_queue.json
 uv run sns-queue ai-radar weekly --feed https://y-kanekoo.github.io/ai-radar/feed.xml --week-end 2026-11-01 --top 5
 uv run sns-queue queue list --status pending
+uv run sns-queue queue list --status pending --kind ai-hub
 uv run sns-queue queue show <id>
 uv run sns-queue queue edit <id>
 uv run sns-queue notify --pending
@@ -54,6 +55,8 @@ uv run sns-queue queue mark-posted <id> --url https://x.com/example/status/123
 ```
 
 cert 下書き JSON は `posts` が問題スレッド、`answer_posts` が解答投稿群です。解答は最初の問題投稿へのリプ欄、または翌日に人が投稿します。問題は見出し・問題文・選択肢・自作アプリリンク・ハッシュタグを可能な限り1投稿に詰めます。解答は正解・解説・選択肢ごとの一言・AIラベルをまとめます。各投稿は X の重み付き280字以内です。試験別の既定タグは FE `#基本情報技術者試験`、AP `#応用情報技術者試験`、JSTQB `#JSTQB` と共通の `#1日1問` で、`config.toml` の `display.hashtags` で変更できます。
+
+`queue list` は1件を1行で、ID、状態、種別の順に表示します。`--kind` で `cert` / `qa` / `ai-hub` / `ai-radar` に絞り込めます。`cert` は問題 ID、`ai-hub` はツールの ID を行末に添えます（60文字まで）。改行や制御文字は `\n` のように可視化します。
 
 `queue edit` は `$EDITOR` で投稿文を開きます。cert は `posts` と `answer_posts` を含む JSON オブジェクト、QA は投稿文の JSON 配列です。保存時に両方の文字数を再検証します。QA の `ひとこと:（ここに自分の見解を書く）` を自分の言葉に置き換えるまで承認できません。例外として `--allow-placeholder` を指定できますが、原則は見解を追記してください。note/ブログ用 Markdown は下書き JSON の `meta.note_markdown` に入ります。`queue edit` で QA 投稿文を変えると、Markdown も投稿文から更新されます。
 
