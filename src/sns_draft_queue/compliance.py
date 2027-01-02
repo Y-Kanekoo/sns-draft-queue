@@ -5,10 +5,15 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .xtext import has_auto_link
+
 HUB_KIND = "ai-hub"
 RADAR_KIND = "ai-radar"
+NOTE_KIND = "note"
 # 外部の文面を元にするため、承認時にも禁止表現を調べる種別。
-CHECKED_KINDS = {HUB_KIND, RADAR_KIND}
+CHECKED_KINDS = {HUB_KIND, RADAR_KIND, NOTE_KIND}
+NOTE_CHANNELS = ("x", "threads")
+CTA_SLOTS = ("reply", "profile", "none")
 
 # 文字の間に挟まれた空白・記号・長音は、表現の分断とみなして読み飛ばす。
 GAP = r"[\W_ー]*"
@@ -85,6 +90,19 @@ def check_sponsored(value: object) -> None:
         raise ValueError("sponsored は true / false で指定してください")
 
 
+def note_link_reasons(meta: dict[str, object], posts: list[str]) -> list[str]:
+    """note の投稿のうち、リンクを置けない投稿にある自動リンクを理由として返す。
+
+    リンクを置けるのは、リプ欄 CTA（cta_slot が reply）で2件以上あるときの最終投稿だけ。
+    """
+    allows_last = meta.get("cta_slot") == "reply" and len(posts) >= 2
+    return [
+        f"{index}件目の投稿に自動リンクになる URL またはドメインが含まれます"
+        for index, post in enumerate(posts[:-1] if allows_last else posts, 1)
+        if has_auto_link(post)
+    ]
+
+
 def check_approval(
     kind: object, meta: dict[str, object], posts: list[str], sponsored: bool
 ) -> None:
@@ -95,7 +113,11 @@ def check_approval(
         if checked
         else []
     )
-    if meta.get("is_pr") or meta.get("has_affiliate") or (checked and sponsored):
+    if kind == NOTE_KIND:
+        reasons.extend(note_link_reasons(meta, posts))
+    # note は、広告なしと確認できた記録（false）がなければ広告を含むものとして扱う。
+    unconfirmed = kind == NOTE_KIND and meta.get("has_affiliate") is not False
+    if meta.get("is_pr") or meta.get("has_affiliate") or unconfirmed or (checked and sponsored):
         reasons.extend(
             f"{index}件目の投稿に #PR 等の広告表記がありません"
             for index, post in enumerate(posts, 1)

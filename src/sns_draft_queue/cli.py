@@ -12,8 +12,10 @@ from pathlib import Path
 from typing import Never, cast
 from zoneinfo import ZoneInfo
 
+from . import note
 from .ai_hub import import_items, make_radar_weekly, read_radar
 from .cert import make_daily
+from .compliance import CTA_SLOTS, NOTE_CHANNELS
 from .config import load_config
 from .metrics import add, exit_code, judge
 from .notify import notify
@@ -59,7 +61,7 @@ def _list_label(draft: Draft) -> str:
     """問題 ID かツール ID を返す。壊れた meta で一覧全体を止めないよう、なければ空にする。"""
     meta = draft.get("meta")
     if isinstance(meta, dict):
-        for key in ("question_id", "hub_id"):
+        for key in ("question_id", "hub_id", "note_slug"):
             value = meta.get(key)
             if isinstance(value, str) and value.strip():
                 return _sanitize_list_label(value.strip())
@@ -135,11 +137,28 @@ def parser() -> argparse.ArgumentParser:
     )
     radar_weekly.add_argument("--top", type=int, default=5)
 
+    note_parser = commands.add_parser("note")
+    note_commands = note_parser.add_subparsers(dest="subcommand", required=True)
+    note_draft = note_commands.add_parser("draft", parents=[queue_opt])
+    note_draft.add_argument("--article", required=True)
+    note_draft.add_argument("--source", type=Path)
+    note_draft.add_argument("--hook-style", choices=note.HOOK_STYLES, default="problem")
+    note_draft.add_argument("--note-url")
+    note_daily = note_commands.add_parser("daily", parents=[queue_opt])
+    note_daily.add_argument("--source", required=True, type=Path)
+    note_daily.add_argument("--hook-style", choices=("auto", *note.HOOK_STYLES), default="auto")
+    for command in (note_draft, note_daily):
+        command.add_argument(
+            "--date", type=parse_date, default=datetime.now(ZoneInfo("Asia/Tokyo")).date()
+        )
+        command.add_argument("--cta-slot", choices=CTA_SLOTS, default="reply")
+        command.add_argument("--channel", choices=NOTE_CHANNELS, default="x")
+
     queue = commands.add_parser("queue")
     queue_commands = queue.add_subparsers(dest="subcommand", required=True)
     listing = queue_commands.add_parser("list", parents=[queue_opt])
     listing.add_argument("--status", choices=("pending", "approved", "rejected", "posted"))
-    listing.add_argument("--kind", choices=("cert", "qa", "ai-hub", "ai-radar"))
+    listing.add_argument("--kind", choices=("cert", "qa", "ai-hub", "ai-radar", "note"))
     show = queue_commands.add_parser("show", parents=[queue_opt])
     show.add_argument("id")
     approve = queue_commands.add_parser("approve", parents=[queue_opt])
@@ -210,6 +229,31 @@ def run(args: argparse.Namespace) -> int:
         return 1 if outcome.rejected else 0
     elif args.command == "ai-radar":
         draft = make_radar_weekly(read_radar(args.feed), args.week_end, args.top, config)
+        path = save_new(queue_dir, draft)
+        print(f"下書きを保存しました: {path}")
+    elif args.command == "note":
+        if args.subcommand == "draft":
+            draft = note.make_draft(
+                args.article,
+                args.source,
+                args.date,
+                queue_dir,
+                config,
+                args.hook_style,
+                args.cta_slot,
+                args.channel,
+                args.note_url,
+            )
+        else:
+            draft = note.make_daily(
+                args.source,
+                args.date,
+                queue_dir,
+                config,
+                args.hook_style,
+                args.cta_slot,
+                args.channel,
+            )
         path = save_new(queue_dir, draft)
         print(f"下書きを保存しました: {path}")
     elif args.command == "queue":
