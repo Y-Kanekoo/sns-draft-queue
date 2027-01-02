@@ -17,9 +17,11 @@ from xml.parsers import expat
 MAX_FEED_BYTES = 5 * 1024 * 1024
 TIMEOUT_SECONDS = 20
 HOSTNAME_RE = re.compile(r"[\w-]+(?:\.[\w-]+)*\.?")
+NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+IPV6_GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
 
 
-def _is_http_url(value: str) -> bool:
+def is_http_url(value: str) -> bool:
     # urlsplit は改行やタブを黙って取り除くため、分解する前に調べる。
     if "\\" in value or any(
         char.isspace() or unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in value
@@ -42,7 +44,7 @@ def _is_http_url(value: str) -> bool:
 
 def check_url(value: object, name: str) -> str:
     """認証情報を含まない HTTP(S) URL だけを通す。値はエラーに含めない。"""
-    if not isinstance(value, str) or not _is_http_url(value):
+    if not isinstance(value, str) or not is_http_url(value):
         raise ValueError(f"{name} は認証情報を含まない HTTP(S) URL で指定してください")
     return value
 
@@ -50,7 +52,14 @@ def check_url(value: object, name: str) -> str:
 def _is_public(address: str) -> bool:
     ip = ipaddress.ip_address(address)
     if isinstance(ip, ipaddress.IPv6Address):
-        ip = ip.ipv4_mapped or ip.sixtofour or ip
+        if ip.scope_id is not None:
+            return False
+        if ip in NAT64_WELL_KNOWN:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        elif embedded := ip.ipv4_mapped or ip.sixtofour:
+            ip = embedded
+        elif ip not in IPV6_GLOBAL_UNICAST:
+            return False
     return ip.is_global and not ip.is_multicast
 
 

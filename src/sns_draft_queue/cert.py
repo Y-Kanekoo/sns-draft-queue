@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import date
 from pathlib import Path
 from typing import cast
@@ -12,9 +13,10 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from .config import Config, check_cert_url_style
 from .feeds import check_url
 from .queue import Draft, create_draft, list_drafts, meta_of
-from .xtext import LIMIT, pack_blocks, weighted_length
+from .xtext import LIMIT, cert_weighted_length, pack_blocks
 
 EXAMS = ("fe", "ap", "jstqb")
+_LEADING_BLANK_LINES_RE = re.compile(r"^(?:[^\S\n]*\n)+")
 
 
 def load_questions(source: Path, exam: str) -> tuple[str, list[Draft]]:
@@ -45,6 +47,8 @@ def choose_question(questions: list[Draft], day: date, used_ids: set[str]) -> Dr
 
 def _build_question_url(app_url: str, exam: str, question_id: str, config: Config) -> str:
     """設定の URL を正規化し、計測用の UTM を付けたリンクを作る。"""
+    if question_id.strip() in {"", ".", ".."}:
+        raise ValueError("不正な問題IDです")
     check_cert_url_style(config.cert_url_style)
     parts = urlsplit(check_url(app_url, f"apps.{exam}"))
     utm = {
@@ -63,14 +67,23 @@ def _build_question_url(app_url: str, exam: str, question_id: str, config: Confi
 
 def _read_code(question: Draft) -> str:
     """改行だけを整える。1行目から字下げされたコードがあるため、行頭の空白は残す。"""
-    code = str(question.get("code", "")).replace("\r\n", "\n").replace("\r", "\n")
-    return code.strip("\n").rstrip() if code.strip() else ""
+    raw = question.get("code")
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("問題の code は文字列で指定してください")
+    code = _LEADING_BLANK_LINES_RE.sub("", raw.replace("\r\n", "\n").replace("\r", "\n")).rstrip()
+    return code if code.strip() else ""
 
 
 def make_daily(source: Path, exam: str, day: date, queue_dir: Path, config: Config) -> Draft:
     selected_exam = EXAMS[day.toordinal() % len(EXAMS)] if exam == "all" else exam
     short_name, questions = load_questions(source, selected_exam)
-    used = {str(meta_of(draft).get("question_id")) for draft in list_drafts(queue_dir)}
+    used = {
+        question_id
+        for draft in list_drafts(queue_dir)
+        if isinstance((question_id := meta_of(draft).get("question_id")), str)
+    }
     question = choose_question(questions, day, used)
     question_id = str(question["id"])
     choices = cast(list[str], question["choices"])
@@ -84,18 +97,18 @@ def make_daily(source: Path, exam: str, day: date, queue_dir: Path, config: Conf
         count = len(cast(list[int], question.get("answers", [])))
         problem += f"\n正しいものを{count}つ選べ。"
     # 行の途中で切れないよう、1投稿に収まらないコードは行ごとに渡す。
-    code_blocks = [code] if weighted_length(code) <= LIMIT else code.splitlines()
+    code_blocks = [code] if cert_weighted_length(code) <= LIMIT else code.splitlines()
     sections = [
         prefix + problem,
         *code_blocks,
         *(
             ["\n".join(choice_lines)]
-            if weighted_length("\n".join(choice_lines)) <= LIMIT
+            if cert_weighted_length("\n".join(choice_lines)) <= LIMIT
             else choice_lines
         ),
         f"{config.answer_hint}\n{config.original_label}\n{config.app_label}: {url}\n{' '.join(config.hashtags[selected_exam])}",
     ]
-    posts = pack_blocks(sections)
+    posts = pack_blocks(sections, measure=cert_weighted_length)
     correct = (
         cast(list[int], question["answers"])
         if question["type"] == "multi"
@@ -105,16 +118,16 @@ def make_daily(source: Path, exam: str, day: date, queue_dir: Path, config: Conf
     notes = cast(list[str], question.get("choiceNotes", []))
     answer_blocks = [f"【解答】{answer}\n{question['explanation']}"]
     answer_blocks.extend(f"{letters[index]}: {note}" for index, note in enumerate(notes))
-    label_length = weighted_length("\n" + config.ai_label)
+    label_length = cert_weighted_length("\n" + config.ai_label)
     if label_length >= LIMIT:
         raise ValueError("AIラベルが長すぎます")
     last_block = answer_blocks.pop()
-    if weighted_length(last_block) + label_length > LIMIT:
-        last_parts = pack_blocks([last_block], LIMIT - label_length)
+    if cert_weighted_length(last_block) + label_length > LIMIT:
+        last_parts = pack_blocks([last_block], LIMIT - label_length, measure=cert_weighted_length)
         answer_blocks.extend(last_parts[:-1])
         last_block = last_parts[-1]
     answer_blocks.append(last_block + "\n" + config.ai_label)
-    answer_posts = pack_blocks(answer_blocks)
+    answer_posts = pack_blocks(answer_blocks, measure=cert_weighted_length)
     diagram = (
         "┌ "
         + f"{short_name} 1日1問"

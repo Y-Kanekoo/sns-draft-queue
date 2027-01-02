@@ -20,7 +20,7 @@
 - `src/sns_draft_queue/`: CLI と下書き生成、承認、通知、公開用ファイル、判定の実装。
 - `tests/fixtures/`: 外部入力を模した固定データ。`tests/`: 自動テスト。
 - `examples/demo/{queue,discord,x,metrics}/`: 架空のデモ出力。
-- `examples/real/{queue,discord}/`: 2026-11-01 の実データによる出力。
+- `examples/real/{queue,discord,x}/`: 2026-11-01 の実データによる出力。
 - `queue/`, `outbox/`, `metrics/metrics.csv`: ローカル実運用データ。Git 対象外。
 - `.github/workflows/`: CI と手動の下書き生成。Actions のキューは一時的。
 

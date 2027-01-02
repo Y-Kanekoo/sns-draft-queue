@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import socket
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
@@ -30,9 +31,17 @@ def test_rss_and_weekly_selection() -> None:
 
 
 def test_rss_url_is_mocked(monkeypatch) -> None:
+    def fail_urlopen(*args: object, **kwargs: object) -> None:
+        raise AssertionError("legacy urllib.request.urlopen must not be called")
+
+    monkeypatch.setattr("urllib.request.urlopen", fail_urlopen)
     monkeypatch.setattr(
-        "urllib.request.urlopen",
-        lambda url, timeout: io.BytesIO(FEED.read_bytes()),
+        "socket.getaddrinfo",
+        lambda host, port, type=0: [(socket.AF_INET, type, 6, "", ("93.184.215.14", port or 443))],
+    )
+    monkeypatch.setattr(
+        "urllib.request.OpenerDirector.open",
+        lambda self, url, timeout: io.BytesIO(FEED.read_bytes()),
     )
     assert len(read_rss("https://example.org/feed.xml")) == 4
 

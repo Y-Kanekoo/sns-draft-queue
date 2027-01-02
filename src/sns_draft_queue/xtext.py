@@ -4,36 +4,181 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable, Iterator
 
-URL_RE = re.compile(r"https?://[^\s]+")
+from ._tlds import ASCII_TLDS
+
 LIMIT = 280
 
+_HOST = (
+    r"(?:(?:[^\W_](?:[^\W_]|-)*\.)+(?:xn--[A-Za-z0-9-]{1,59}|[A-Za-z]{2,63})"
+    r"|(?:\d{1,3}\.){3}\d{1,3}"
+    r"|\[[0-9A-Fa-f:]+\]"
+    r"|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)"
+)
+_PATH_CHAR = r"[A-Za-z0-9!*';:=+,.$%#\[\]\-_~@|&/]"
+_BALANCED_PARENS = rf"(?!\(\))\({_PATH_CHAR}*(?:\({_PATH_CHAR}+\){_PATH_CHAR}*)*\)"
+_PATH_END = rf"(?:[A-Za-z0-9=_#/+-]|{_BALANCED_PARENS})"
+_NONEMPTY_PATH = rf"(?:/(?:{_PATH_CHAR}|{_BALANCED_PARENS})*{_PATH_END}|/)"
+_QUERY = r"\?[A-Za-z0-9!?*'@();:&=+$/%#\[\]\-_.,~|]*[A-Za-z0-9\-_&=#/]"
 
-def weighted_length(value: str) -> int:
-    def plain_length(part: str) -> int:
-        return sum(
-            1 if ord(char) < 128 or unicodedata.east_asian_width(char) == "H" else 2
-            for char in part
-        )
+URL_RE = re.compile(
+    rf"https?://{_HOST}(?::\d+)?(?:{_NONEMPTY_PATH})?(?:{_QUERY})?",
+    re.IGNORECASE,
+)
 
-    total = 0
+_BARE_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+_BARE_HOST_RE = re.compile(rf"(?<![A-Za-z0-9_@＠$#＃./-])(?:{_BARE_LABEL}\.)+{_BARE_LABEL}")
+_BARE_SUFFIX_RE = re.compile(rf"(?::\d+)?{_NONEMPTY_PATH}(?:{_QUERY})?")
+_LEADING_BLANK_LINES_RE = re.compile(r"^(?:[^\S\n]*\n)+")
+
+
+def _plain_length(part: str) -> int:
+    return sum(1 if ord(char) < 128 else 2 for char in part)
+
+
+def _iter_bare_domains(part: str) -> Iterator[tuple[int, int]]:
+    """スキームなしドメイン候補から、実在する ASCII TLD で終わる最長範囲を返す。"""
+    pos = 0
+    while match := _BARE_HOST_RE.search(part, pos):
+        host = match.group(0)
+        labels = host.split(".")
+        valid_index = -1
+        for index in range(len(labels) - 1, 0, -1):
+            if labels[index].lower() in ASCII_TLDS:
+                valid_index = index
+                break
+        if valid_index == -1:
+            pos = match.end()
+            continue
+        if valid_index == len(labels) - 1:
+            suffix = _BARE_SUFFIX_RE.match(part, match.end())
+            end = suffix.end() if suffix else match.end()
+        else:
+            prefix_len = sum(len(label) for label in labels[: valid_index + 1]) + valid_index
+            end = match.start() + prefix_len
+        yield match.start(), end
+        pos = end
+
+
+def _is_regional_indicator(char: str) -> bool:
+    return 0x1F1E6 <= ord(char) <= 0x1F1FF
+
+
+def _is_grapheme_extender(char: str) -> bool:
+    code = ord(char)
+    return (
+        unicodedata.category(char) in {"Mn", "Mc", "Me"}
+        or code in {0xFE0E, 0xFE0F, 0x20E3}
+        or 0x1F3FB <= code <= 0x1F3FF
+        or 0xE0020 <= code <= 0xE007F
+    )
+
+
+def _iter_graphemes(text: str) -> Iterator[str]:
+    """結合文字・異体字セレクタ・肌色・国旗・ZWJ・CRLF を壊さずに書記素単位で分ける。"""
+    index = 0
+    length = len(text)
+    while index < length:
+        start = index
+        char = text[index]
+        index += 1
+        if char == "\r" and index < length and text[index] == "\n":
+            index += 1
+            yield text[start:index]
+            continue
+        if _is_regional_indicator(char) and index < length and _is_regional_indicator(text[index]):
+            index += 1
+        while index < length:
+            nxt = text[index]
+            if _is_grapheme_extender(nxt):
+                index += 1
+            elif nxt == "\u200d":
+                index += 1
+                if index < length:
+                    index += 1
+            else:
+                break
+        yield text[start:index]
+
+
+def tokenize(value: str, *, include_bare_domains: bool = False) -> list[str]:
+    """URL・（cert 用）スキームなしドメイン・書記素クラスタを分割不可能な単位で返す。"""
+    tokens: list[str] = []
     cursor = 0
     for match in URL_RE.finditer(value):
-        total += plain_length(value[cursor : match.start()]) + 23
+        gap = value[cursor : match.start()]
+        if gap:
+            tokens.extend(_tokenize_gap(gap, include_bare_domains=include_bare_domains))
+        tokens.append(match.group(0))
         cursor = match.end()
-    return total + plain_length(value[cursor:])
+    tail = value[cursor:]
+    if tail:
+        tokens.extend(_tokenize_gap(tail, include_bare_domains=include_bare_domains))
+    return tokens
 
 
-def split_text(value: str, limit: int = LIMIT) -> list[str]:
-    """長い文だけを URL を保ったまま文字境界で分割する。"""
-    if weighted_length(value) <= limit:
+def _tokenize_gap(gap: str, *, include_bare_domains: bool) -> Iterator[str]:
+    if not include_bare_domains:
+        yield from _iter_graphemes(gap)
+        return
+    cursor = 0
+    for start, end in _iter_bare_domains(gap):
+        if start > cursor:
+            yield from _iter_graphemes(gap[cursor:start])
+        yield gap[start:end]
+        cursor = end
+    if cursor < len(gap):
+        yield from _iter_graphemes(gap[cursor:])
+
+
+def _gap_length(gap: str, *, include_bare_domains: bool) -> int:
+    if not include_bare_domains:
+        return _plain_length(gap)
+    total = 0
+    cursor = 0
+    for start, end in _iter_bare_domains(gap):
+        total += _plain_length(gap[cursor:start])
+        span = gap[start:end]
+        total += max(23, _plain_length(span))
+        cursor = end
+    return total + _plain_length(gap[cursor:])
+
+
+def weighted_length(value: str, *, include_bare_domains: bool = False) -> int:
+    total = 0
+    cursor = 0
+    # スキーム付き URL を先に確定し、スキームなしドメインはその外側の区間だけで探す。
+    for match in URL_RE.finditer(value):
+        total += _gap_length(
+            value[cursor : match.start()], include_bare_domains=include_bare_domains
+        )
+        total += 23
+        cursor = match.end()
+    return total + _gap_length(value[cursor:], include_bare_domains=include_bare_domains)
+
+
+def cert_weighted_length(value: str) -> int:
+    """cert 問題向け: スキームなしドメインの自動リンクも織り込んで保守的に数える。"""
+    return weighted_length(value, include_bare_domains=True)
+
+
+def split_text(
+    value: str,
+    limit: int = LIMIT,
+    *,
+    measure: Callable[[str], int] = weighted_length,
+) -> list[str]:
+    """長い文だけを URL や書記素を保ったまま境界で分割する。"""
+    if measure(value) <= limit:
         return [value]
+    include_bare_domains = measure is cert_weighted_length
     result: list[str] = []
     current = ""
-    for token in re.findall(r"https?://[^\s]+|[\s\S]", value):
-        if weighted_length(token) > limit:
+    for token in tokenize(value, include_bare_domains=include_bare_domains):
+        if measure(token) > limit:
             raise ValueError("分割できない要素が文字数上限を超えています")
-        if current and weighted_length(current + token) > limit:
+        if current and measure(current + token) > limit:
             result.append(current)
             current = token
         else:
@@ -43,26 +188,33 @@ def split_text(value: str, limit: int = LIMIT) -> list[str]:
     return result
 
 
-def pack_blocks(blocks: list[str], limit: int = LIMIT) -> list[str]:
+def pack_blocks(
+    blocks: list[str],
+    limit: int = LIMIT,
+    *,
+    measure: Callable[[str], int] = weighted_length,
+) -> list[str]:
     """段落を順番に詰め、長い段落だけ文単位で分割する。"""
     units: list[str] = []
     for block in blocks:
         if not block.strip():
             continue
-        # 擬似言語の字下げを保つため、行頭の空白は削らない。
-        block = block.replace("\r\n", "\n").replace("\r", "\n").strip("\n").rstrip()
-        if weighted_length(block) <= limit:
+        # 擬似言語の字下げを保つため、実データ行の行頭空白は残しつつ空白だけの先頭行だけ除く。
+        block = _LEADING_BLANK_LINES_RE.sub(
+            "", block.replace("\r\n", "\n").replace("\r", "\n")
+        ).rstrip()
+        if measure(block) <= limit:
             units.append(block)
             continue
         sentences = re.findall(r"[^。]*。|[^。]+$", block)
         current_sentence = ""
         for sentence in sentences:
-            if weighted_length(sentence) > limit:
+            if measure(sentence) > limit:
                 if current_sentence:
                     units.append(current_sentence)
                     current_sentence = ""
-                units.extend(split_text(sentence, limit))
-            elif current_sentence and weighted_length(current_sentence + sentence) > limit:
+                units.extend(split_text(sentence, limit, measure=measure))
+            elif current_sentence and measure(current_sentence + sentence) > limit:
                 units.append(current_sentence)
                 current_sentence = sentence
             else:
@@ -73,11 +225,11 @@ def pack_blocks(blocks: list[str], limit: int = LIMIT) -> list[str]:
     current = ""
     for unit in units:
         # 「。」の直後の改行で分割すると、投稿が空行から始まってしまう。
-        unit = unit.strip("\n")
+        unit = _LEADING_BLANK_LINES_RE.sub("", unit).rstrip("\n")
         if not unit.strip():
             continue
         candidate = f"{current}\n{unit}" if current else unit
-        if weighted_length(candidate) <= limit:
+        if measure(candidate) <= limit:
             current = candidate
         else:
             posts.append(current)
