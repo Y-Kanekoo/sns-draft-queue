@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-import sys
-import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from xml.parsers.expat import ExpatError
 
 from .compliance import (
     HUB_KIND,
@@ -22,8 +19,8 @@ from .compliance import (
     normalize_newlines,
 )
 from .config import Config
-from .feeds import check_url, fetch_feed, reject_dtd
-from .qa import Article, article_post, parse_rss, select_weekly
+from .feeds import check_url
+from .qa import Article, article_post, read_rss, select_weekly
 from .queue import JST, Draft, create_draft, list_drafts, meta_of, posts_of, save_new
 from .xtext import LIMIT, pack_blocks, weighted_length
 
@@ -197,22 +194,7 @@ def import_items(queue_dir: Path, source: Path, today: date, config: Config) -> 
 
 
 def read_radar(feed: str) -> list[Article]:
-    content = fetch_feed(feed)
-    try:
-        reject_dtd(content)
-        parsed = parse_rss(content)
-    except (ET.ParseError, ExpatError, LookupError) as error:
-        raise ValueError("フィードを RSS として読み取れません") from error
-    articles = []
-    for article in parsed:
-        try:
-            url = check_url(article.url.strip(), "link")
-        except ValueError as error:
-            # 1件の不正で週刊全体を止めない。URL は認証情報を含み得るため表示しない。
-            print(f"警告: 記事を除外しました: {article.title!r}: {error}", file=sys.stderr)
-            continue
-        articles.append(replace(article, url=url))
-    return articles
+    return read_rss(feed)
 
 
 def with_utm(url: str, config: Config, content: str) -> str:
