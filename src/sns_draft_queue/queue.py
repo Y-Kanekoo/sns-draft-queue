@@ -19,18 +19,32 @@ from typing import cast
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from .compliance import check_approval, check_sponsored
+from .compliance import (
+    CTA_SLOTS,
+    NOTE_CHANNELS,
+    NOTE_KIND,
+    check_approval,
+    check_sponsored,
+    note_link_reasons,
+)
 from .feeds import is_http_url
-from .xtext import validate_posts
+from .xtext import threads_length, validate_posts
 
 JST = ZoneInfo("Asia/Tokyo")
 Draft = dict[str, object]
 PLACEHOLDER = "（ここに自分の見解を書く）"
+NOTE_URL_PLACEHOLDER = "（ここにnote記事URLを貼る）"
+PLACEHOLDERS = (PLACEHOLDER, NOTE_URL_PLACEHOLDER)
+THREADS_CHAR_LIMIT = 500
 REAPPROVE = "status を pending に戻し、内容を確認して queue approve で承認し直してください"
 POST_URL_HOSTS = frozenset({"x.com", "twitter.com"})
 POST_URL_PATH_RE = re.compile(
     r"^/(?:[A-Za-z0-9_]{1,15}|i|i/web)/status/[0-9]{1,20}(?:/(?:photo|video)/[1-4])?/?$"
 )
+THREADS_POST_URL_HOSTS = frozenset(
+    {"threads.com", "www.threads.com", "threads.net", "www.threads.net"}
+)
+THREADS_POST_URL_PATH_RE = re.compile(r"^/@[A-Za-z0-9_.]{1,30}/post/[A-Za-z0-9_-]{1,64}/?$")
 _LINK_UNSUPPORTED_ERRNOS = frozenset(
     err
     for name in ("EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "ENOSYS")
@@ -68,6 +82,21 @@ def validate_post_url(url: str) -> str:
         or not POST_URL_PATH_RE.fullmatch(parts.path)
     ):
         raise ValueError("X の投稿URLを指定してください")
+    return url
+
+
+def validate_threads_post_url(url: str) -> str:
+    """mark-posted に記録する Threads 投稿 URL を厳密に検証する。"""
+    if not is_http_url(url):
+        raise ValueError("Threads の投稿URLを指定してください")
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or parts.port is not None
+        or parts.netloc.lower() not in THREADS_POST_URL_HOSTS
+        or not THREADS_POST_URL_PATH_RE.fullmatch(parts.path)
+    ):
+        raise ValueError("Threads の投稿URLを指定してください")
     return url
 
 
@@ -264,17 +293,59 @@ def history_of(draft: Draft) -> list[Draft]:
     return cast(list[Draft], history)
 
 
+def channel_of(draft: Draft) -> str:
+    """投稿先を返す。note 以外の下書きはすべて X 向け。"""
+    if draft.get("kind") != NOTE_KIND:
+        return "x"
+    channel = meta_of(draft).get("channel")
+    # "Threads" などの表記ゆれを X 扱いにすると、500字の検査をすり抜ける。
+    if not isinstance(channel, str) or channel not in NOTE_CHANNELS:
+        raise ValueError(f"channel は {' / '.join(NOTE_CHANNELS)} のどちらかにしてください")
+    return channel
+
+
+def validate_note_format(draft: Draft) -> None:
+    """note の下書きのメタ情報と、投稿先ごとの文字数上限を確かめる。"""
+    kind = draft.get("kind")
+    if kind != NOTE_KIND:
+        # "Note" などの表記ゆれを別の種別として通すと、note の検査をすべてすり抜ける。
+        if isinstance(kind, str) and kind.strip().casefold() == NOTE_KIND:
+            raise ValueError(f"kind は {NOTE_KIND} と正確に書いてください")
+        return
+    channel = channel_of(draft)
+    slot = meta_of(draft).get("cta_slot")
+    if not isinstance(slot, str) or slot not in CTA_SLOTS:
+        raise ValueError(f"cta_slot は {' / '.join(CTA_SLOTS)} のどれかにしてください")
+    if "answer_posts" in draft:
+        raise ValueError("note の下書きに answer_posts は使えません")
+    if channel == "threads":
+        for index, post in enumerate(posts_of(draft), 1):
+            if threads_length(post) > THREADS_CHAR_LIMIT:
+                raise ValueError(
+                    f"{index}件目の投稿が Threads の{THREADS_CHAR_LIMIT}字を超えています"
+                    "（絵文字は UTF-8 のバイト数で数えます）"
+                )
+
+
 def validate_content(draft: Draft) -> None:
     """生成時と同じ条件で、空の投稿や長すぎる投稿を拒否する。"""
     validate_posts(posts_of(draft))
     if "answer_posts" in draft:
         validate_posts(answer_posts_of(draft))
+    validate_note_format(draft)
+    if draft.get("kind") == NOTE_KIND and (
+        reasons := note_link_reasons(meta_of(draft), posts_of(draft))
+    ):
+        raise ValueError("、".join(reasons))
 
 
 def has_placeholder(draft: Draft) -> bool:
-    return any(
-        PLACEHOLDER in post for post in posts_of(draft) + answer_posts_of(draft)
-    ) or PLACEHOLDER in str(meta_of(draft).get("note_markdown", ""))
+    texts = [
+        *posts_of(draft),
+        *answer_posts_of(draft),
+        str(meta_of(draft).get("note_markdown", "")),
+    ]
+    return any(placeholder in text for placeholder in PLACEHOLDERS for text in texts)
 
 
 def approval_digest(draft: Draft) -> str:
@@ -315,13 +386,13 @@ def verify_approval(draft: Draft, sponsored: bool = False) -> None:
     validate_content(draft)
     placeholder = has_placeholder(draft)
     if placeholder and record.get("allow_placeholder") is not True:
-        raise ValueError(f"見解のプレースホルダが残っています。{REAPPROVE}")
+        raise ValueError(f"プレースホルダが残っています。{REAPPROVE}")
     check_approval(
         draft.get("kind"), meta_of(draft), posts_of(draft) + answer_posts_of(draft), sponsored
     )
     # 検査で拒否する場合に、出力したと誤解させる警告を出さない。
     if placeholder:
-        print("警告: 見解のプレースホルダを残して出力します", file=sys.stderr)
+        print("警告: プレースホルダを残して出力します", file=sys.stderr)
 
 
 def read_import(path: Path) -> Draft:
@@ -387,18 +458,22 @@ def transition(
         placeholder = has_placeholder(draft)
         if placeholder and not allow_placeholder:
             raise ValueError(
-                "見解のプレースホルダが残っています。編集するか --allow-placeholder を指定してください"
+                "プレースホルダが残っています。編集するか --allow-placeholder を指定してください"
             )
         check_approval(
             draft.get("kind"), meta_of(draft), posts_of(draft) + answer_posts_of(draft), sponsored
         )
         # 検査で拒否する場合に、承認したと誤解させる警告を出さない。
         if placeholder:
-            print("警告: 見解のプレースホルダを残して承認します", file=sys.stderr)
+            print("警告: プレースホルダを残して承認します", file=sys.stderr)
             record["allow_placeholder"] = True
         record["content_sha256"] = approval_digest(draft)
     if action == "posted":
-        draft["post_url"] = validate_post_url(url)
+        draft["post_url"] = (
+            validate_threads_post_url(url)
+            if channel_of(draft) == "threads"
+            else validate_post_url(url)
+        )
     if action == "rejected" and not note.strip():
         raise ValueError("却下理由を入力してください")
     if action not in {"approved", "rejected", "posted"}:
@@ -471,6 +546,8 @@ def edit(queue_dir: Path, draft_id: str) -> Draft:
     posts = cast(list[str], edited)
     validate_posts(posts)
     draft["posts"] = posts
+    # 自動リンクは承認時に検査する。ここで拒否すると、編集した内容が失われるため。
+    validate_note_format(draft)
     if draft.get("kind") == "qa" and "note_markdown" in meta:
         meta["note_markdown"] = "# QA週刊ダイジェスト\n\n" + "\n\n".join(posts[1:]) + "\n"
     history.append({"at": now(), "action": "edited", "note": ""})
