@@ -5,8 +5,6 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from .xtext import URL_RE
-
 HUB_KIND = "ai-hub"
 RADAR_KIND = "ai-radar"
 # 外部の文面を元にするため、承認時にも禁止表現を調べる種別。
@@ -49,7 +47,7 @@ DISCLOSURE_RE = re.compile(
     r"|^[ \t]*PR[ \t]*(?::|$)",
     re.IGNORECASE | re.MULTILINE,
 )
-ANY_CASE_URL_RE = re.compile(URL_RE.pattern, re.IGNORECASE)
+ANY_CASE_URL_RE = re.compile(r"https?://[^\s]+", re.IGNORECASE)
 
 
 def normalize_newlines(text: str) -> str:
