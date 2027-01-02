@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import unicodedata
 from datetime import date, datetime
@@ -17,7 +18,7 @@ from .ai_hub import import_items, make_radar_weekly, read_radar
 from .cert import make_daily
 from .compliance import CTA_SLOTS, NOTE_CHANNELS
 from .config import load_config
-from .metrics import add, exit_code, judge
+from .metrics import SORT_KEYS, Analysis, Bucket, Dimension, add, analyze, exit_code, judge
 from .notify import notify
 from .publish import publish
 from .qa import make_weekly, read_db, read_rss
@@ -36,6 +37,12 @@ def parse_date(value: str) -> date:
         return date.fromisoformat(value)
     except ValueError as error:
         raise argparse.ArgumentTypeError("日付は YYYY-MM-DD で指定してください") from error
+
+
+def parse_positive(value: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,9}", value) or int(value) < 1:
+        raise argparse.ArgumentTypeError("1以上の整数で指定してください")
+    return int(value)
 
 
 def display_metric(value: object) -> str:
@@ -58,7 +65,7 @@ def _sanitize_list_label(value: str, max_len: int | None = LIST_TEXT_MAX) -> str
 
 
 def _list_label(draft: Draft) -> str:
-    """問題 ID かツール ID を返す。壊れた meta で一覧全体を止めないよう、なければ空にする。"""
+    """問題 ID・ツール ID・記事のスラッグのどれかを返す。壊れた meta で一覧全体を止めないよう、なければ空にする。"""
     meta = draft.get("meta")
     if isinstance(meta, dict):
         for key in ("question_id", "hub_id", "note_slug"):
@@ -185,11 +192,15 @@ def parser() -> argparse.ArgumentParser:
     metrics = commands.add_parser("metrics")
     metrics_commands = metrics.add_subparsers(dest="subcommand", required=True)
     adding = metrics_commands.add_parser("add")
-    adding.add_argument("--plan", choices=("A", "B"), required=True)
+    adding.add_argument("--plan", choices=("A", "B", "N"), required=True)
     adding.add_argument("--date", type=parse_date, required=True)
     adding.add_argument("--impressions", type=int, required=True)
     for name in ("app-uu", "followers", "bookmarks", "link-clicks", "conversions"):
         adding.add_argument(f"--{name}", type=int)
+    # 値は記録と集計で同じ条件を使うため、metrics.add の中で検証する。
+    for name in ("likes", "revenue-jpy", "hook-style", "post-hour-jst"):
+        adding.add_argument(f"--{name}", default="")
+    adding.add_argument("--cta-slot", choices=CTA_SLOTS, default="")
     adding.add_argument("--post-id", default="")
     adding.add_argument("--note", default="")
     judging = metrics_commands.add_parser("judge")
@@ -200,7 +211,84 @@ def parser() -> argparse.ArgumentParser:
         "--today", type=parse_date, default=datetime.now(ZoneInfo("Asia/Tokyo")).date()
     )
     judging.add_argument("--json", action="store_true")
+    # --queue-dir はどちらの位置に書いても、同じ説明と終了コード1で拒否する。
+    queue_rejection = JapaneseParser(add_help=False)
+    queue_rejection.add_argument(
+        "--queue-dir", dest="sub_queue_dir", type=Path, help=argparse.SUPPRESS
+    )
+    analyzing = metrics_commands.add_parser("analyze", parents=[queue_rejection])
+    analyzing.add_argument("--plan", choices=("A", "B", "N"))
+    analyzing.add_argument("--start", type=parse_date)
+    analyzing.add_argument("--end", type=parse_date)
+    analyzing.add_argument("--min-samples", type=parse_positive, default=3)
+    analyzing.add_argument("--sort-by", choices=SORT_KEYS, default="auto")
+    analyzing.add_argument("--json", action="store_true")
     return root
+
+
+METRIC_LABELS = {
+    "conversions": "平均成約",
+    "clicks": "平均クリック",
+    "bookmarks": "平均保存",
+    "impressions": "平均表示",
+    "likes": "平均いいね",
+    "revenue": "平均収益（円）",
+    "ctr": "クリック率",
+    "cvr": "成約率",
+    "score": "スコア",
+}
+DIMENSION_LABELS = (
+    ("by_hook_style", "hook_style", "フック型"),
+    ("by_cta_slot", "cta_slot", "CTA配置"),
+    ("by_time_slot", "time_slot", "時間帯（JST）"),
+    ("by_hour_jst", "hour_jst", "時刻（JST）"),
+)
+
+
+def _display_value(bucket: Bucket, metric: str) -> str:
+    value = bucket["values"][metric]
+    shown = display_rate(value) if metric in {"ctr", "cvr"} or value is None else f"{value:.2f}"
+    return f"{METRIC_LABELS[metric]} {shown}（記録 {bucket['recorded'][metric]} 件）"
+
+
+def _analysis_lines(result: Analysis) -> list[str]:
+    period = f"{result['start'] or '指定なし'}〜{result['end'] or '指定なし'}"
+    lines = [
+        f"対象: {result['total_rows']}件（プラン: {result['plan'] or 'すべて'}、期間: {period}）",
+        f"注意: {result['caveat']}",
+    ]
+    dimensions: dict[str, Dimension] = {
+        "by_hook_style": result["by_hook_style"],
+        "by_cta_slot": result["by_cta_slot"],
+        "by_time_slot": result["by_time_slot"],
+        "by_hour_jst": result["by_hour_jst"],
+    }
+    for name, key, label in DIMENSION_LABELS:
+        dimension = dimensions[name]
+        metric = dimension["effective_sort_by"]
+        lines.append(f"■ {label}（並べ替え: {metric}、属性なし: {dimension['untagged_rows']}件）")
+        for rank, bucket in enumerate(dimension["ranked"], 1):
+            lines.append(
+                f"  {rank}. {bucket['key']}: {_display_value(bucket, metric)}、"
+                f"投稿 {bucket['samples']} 件"
+            )
+        for bucket in dimension["insufficient"]:
+            lines.append(
+                f"  参考（記録不足）: {bucket['key']}: {_display_value(bucket, metric)}、"
+                f"投稿 {bucket['samples']} 件"
+            )
+        best = result["recommendations"][key]
+        if best is None:
+            lines.append(f"  判定保留: 記録が {result['min_samples']} 件以上の区分がありません")
+        elif not best["comparable"]:
+            lines.append(f"  首位: {best['key']}（比較対象が1区分のみ）")
+        elif best["tied"]:
+            lines.append(
+                f"  首位: {best['key']}（同じ値の区分あり。記録件数・投稿数・名前順で表示）"
+            )
+        else:
+            lines.append(f"  首位: {best['key']}")
+    return lines
 
 
 def run(args: argparse.Namespace) -> int:
@@ -315,6 +403,11 @@ def run(args: argparse.Namespace) -> int:
                 "plan": args.plan,
                 "post_id": args.post_id,
                 "note": args.note,
+                "likes": args.likes,
+                "hook_style": args.hook_style,
+                "cta_slot": args.cta_slot,
+                "post_hour_jst": args.post_hour_jst,
+                "revenue_jpy": args.revenue_jpy,
             }
             row.update(
                 {
@@ -324,6 +417,14 @@ def run(args: argparse.Namespace) -> int:
             )
             add(path, row)
             print(f"指標を記録しました: {path}")
+        elif args.subcommand == "analyze":
+            analysis = analyze(
+                path, args.plan, args.start, args.end, args.min_samples, args.sort_by
+            )
+            if args.json:
+                print(json.dumps(analysis, ensure_ascii=False))
+            else:
+                print("\n".join(_analysis_lines(analysis)))
         else:
             result = judge(path, args.plan, args.start, args.days, args.today, config)
             if args.json:
