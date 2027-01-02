@@ -9,7 +9,7 @@ import sys
 import unicodedata
 from datetime import date, datetime
 from pathlib import Path
-from typing import Never
+from typing import Never, cast
 from zoneinfo import ZoneInfo
 
 from .ai_hub import import_items, make_radar_weekly, read_radar
@@ -77,24 +77,42 @@ def _list_line(draft: Draft) -> str:
     return "  ".join(columns if columns[-1] else columns[:-1])
 
 
+def _resolve_queue_dir(args: argparse.Namespace) -> Path:
+    root_dir = cast(Path | None, getattr(args, "root_queue_dir", None))
+    sub_dir = cast(Path | None, getattr(args, "sub_queue_dir", None))
+    if args.command == "metrics":
+        if root_dir is not None or sub_dir is not None:
+            raise ValueError("metrics コマンドでは --queue-dir を指定できません")
+        return Path("queue")
+    if root_dir is not None and sub_dir is not None and root_dir != sub_dir:
+        raise ValueError("--queue-dir に異なるディレクトリが複数指定されています")
+    if sub_dir is not None:
+        return sub_dir
+    if root_dir is not None:
+        return root_dir
+    return Path("queue")
+
+
 def parser() -> argparse.ArgumentParser:
     root = JapaneseParser(prog="sns-queue", description="承認付き SNS 下書きキュー")
     root.add_argument("--config", type=Path, default=None)
+    root.add_argument("--queue-dir", dest="root_queue_dir", type=Path, default=None)
+    queue_opt = JapaneseParser(add_help=False)
+    queue_opt.add_argument("--queue-dir", dest="sub_queue_dir", type=Path, default=None)
     commands = root.add_subparsers(dest="command", required=True)
 
     cert = commands.add_parser("cert")
     cert_commands = cert.add_subparsers(dest="subcommand", required=True)
-    daily = cert_commands.add_parser("daily")
+    daily = cert_commands.add_parser("daily", parents=[queue_opt])
     daily.add_argument("--source", required=True, type=Path)
     daily.add_argument("--exam", choices=("fe", "ap", "jstqb", "all"), default="all")
     daily.add_argument(
         "--date", type=parse_date, default=datetime.now(ZoneInfo("Asia/Tokyo")).date()
     )
-    daily.add_argument("--queue-dir", type=Path, default=Path("queue"))
 
     qa = commands.add_parser("qa")
     qa_commands = qa.add_subparsers(dest="subcommand", required=True)
-    weekly = qa_commands.add_parser("weekly")
+    weekly = qa_commands.add_parser("weekly", parents=[queue_opt])
     feed_group = weekly.add_mutually_exclusive_group(required=True)
     feed_group.add_argument("--feed")
     feed_group.add_argument("--db", type=Path)
@@ -105,12 +123,12 @@ def parser() -> argparse.ArgumentParser:
 
     ai_hub = commands.add_parser("ai-hub")
     ai_hub_commands = ai_hub.add_subparsers(dest="subcommand", required=True)
-    hub_import = ai_hub_commands.add_parser("import")
+    hub_import = ai_hub_commands.add_parser("import", parents=[queue_opt])
     hub_import.add_argument("--input", required=True, type=Path)
 
     ai_radar = commands.add_parser("ai-radar")
     ai_radar_commands = ai_radar.add_subparsers(dest="subcommand", required=True)
-    radar_weekly = ai_radar_commands.add_parser("weekly")
+    radar_weekly = ai_radar_commands.add_parser("weekly", parents=[queue_opt])
     radar_weekly.add_argument("--feed", required=True)
     radar_weekly.add_argument(
         "--week-end", type=parse_date, default=datetime.now(ZoneInfo("Asia/Tokyo")).date()
@@ -119,30 +137,30 @@ def parser() -> argparse.ArgumentParser:
 
     queue = commands.add_parser("queue")
     queue_commands = queue.add_subparsers(dest="subcommand", required=True)
-    listing = queue_commands.add_parser("list")
+    listing = queue_commands.add_parser("list", parents=[queue_opt])
     listing.add_argument("--status", choices=("pending", "approved", "rejected", "posted"))
     listing.add_argument("--kind", choices=("cert", "qa", "ai-hub", "ai-radar"))
-    show = queue_commands.add_parser("show")
+    show = queue_commands.add_parser("show", parents=[queue_opt])
     show.add_argument("id")
-    approve = queue_commands.add_parser("approve")
+    approve = queue_commands.add_parser("approve", parents=[queue_opt])
     approve.add_argument("id")
     approve.add_argument("--note", default="")
     approve.add_argument("--allow-placeholder", action="store_true")
-    reject = queue_commands.add_parser("reject")
+    reject = queue_commands.add_parser("reject", parents=[queue_opt])
     reject.add_argument("id")
     reject.add_argument("--reason", required=True)
-    editing = queue_commands.add_parser("edit")
+    editing = queue_commands.add_parser("edit", parents=[queue_opt])
     editing.add_argument("id")
-    posted = queue_commands.add_parser("mark-posted")
+    posted = queue_commands.add_parser("mark-posted", parents=[queue_opt])
     posted.add_argument("id")
     posted.add_argument("--url", required=True)
-    importing = queue_commands.add_parser("import")
+    importing = queue_commands.add_parser("import", parents=[queue_opt])
     importing.add_argument("dir", type=Path)
 
-    notification = commands.add_parser("notify")
+    notification = commands.add_parser("notify", parents=[queue_opt])
     notification.add_argument("id", nargs="?")
     notification.add_argument("--pending", action="store_true")
-    publication = commands.add_parser("publish")
+    publication = commands.add_parser("publish", parents=[queue_opt])
     publication.add_argument("id")
 
     metrics = commands.add_parser("metrics")
@@ -168,7 +186,7 @@ def parser() -> argparse.ArgumentParser:
 
 def run(args: argparse.Namespace) -> int:
     config = load_config(args.config)
-    queue_dir = Path(getattr(args, "queue_dir", "queue"))
+    queue_dir = _resolve_queue_dir(args)
     if args.command == "cert":
         draft = make_daily(args.source, args.exam, args.date, queue_dir, config)
         path = save_new(queue_dir, draft)
