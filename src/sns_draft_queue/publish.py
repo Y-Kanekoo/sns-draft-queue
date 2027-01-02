@@ -6,7 +6,14 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from .queue import Draft, answer_posts_of, posts_of, validate_draft_id, verify_approval
+from .queue import (
+    Draft,
+    answer_posts_of,
+    posts_of,
+    validate_draft_id,
+    verify_approval,
+    write_atomic,
+)
 
 
 def intent_url(post: str) -> str:
@@ -41,6 +48,6 @@ def publish(draft: Draft, outbox: Path, sponsored: bool = False) -> tuple[Path, 
                 f"<section><h2>{escape(role)} {index}</h2><textarea rows='8' cols='70' readonly>{escape(post)}</textarea><p><a href='{escape(url, quote=True)}' target='_blank' rel='noopener noreferrer'>投稿画面を開く</a></p></section>"
             )
     html_sections.append("</body></html>")
-    markdown.write_text("\n\n".join(md_sections) + "\n", encoding="utf-8")
-    html.write_text("\n".join(html_sections) + "\n", encoding="utf-8")
+    write_atomic(markdown, ("\n\n".join(md_sections) + "\n").encode("utf-8"))
+    write_atomic(html, ("\n".join(html_sections) + "\n").encode("utf-8"))
     return markdown, html

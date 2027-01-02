@@ -25,6 +25,7 @@ FIELDS = (
     "note",
     *MONETIZATION_FIELDS,
 )
+REQUIRED_FIELDS = frozenset({"date", "plan"})
 
 
 class Monetization(TypedDict):
@@ -51,15 +52,41 @@ class Judgment(TypedDict):
     monetization: NotRequired[Monetization]
 
 
+def _validate_header(header: list[str], path: Path) -> list[str]:
+    if not REQUIRED_FIELDS.issubset(header):
+        raise ValueError(f"指標 CSV の見出しが不正です（date と plan が必要です）: {path}")
+    return header
+
+
+def _needs_newline(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    with path.open("rb") as stream:
+        stream.seek(-1, os.SEEK_END)
+        return stream.read(1) not in {b"\n", b"\r"}
+
+
 def read_header(path: Path) -> list[str]:
-    if not path.is_file():
+    if not path.is_file() or path.stat().st_size == 0:
         return []
-    with path.open(encoding="utf-8", newline="") as stream:
-        return next(csv.reader(stream), [])
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.reader(stream, strict=True)
+            header = next(reader, [])
+            _validate_header(header, path)
+            # ファイル末尾まで走査し、引用符の閉じ忘れ等を追記前に検出する。
+            for _ in reader:
+                pass
+            return header
+    except (csv.Error, UnicodeDecodeError):
+        raise ValueError(f"指標 CSV を読み取れません: {path}") from None
 
 
 def extend_header(path: Path, header: list[str]) -> None:
     """既存の行を保ったまま列を増やす。途中で失敗しても元のファイルを残す。"""
+    if path.is_symlink():
+        raise ValueError(f"シンボリックリンクには書き込めません: {path.name}")
+    rows = read(path)
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", newline="", dir=path.parent, delete=False
     ) as stream:
@@ -67,7 +94,9 @@ def extend_header(path: Path, header: list[str]) -> None:
         try:
             writer = csv.DictWriter(stream, fieldnames=header, restval="")
             writer.writeheader()
-            writer.writerows(read(path))
+            writer.writerows(rows)
+            stream.flush()
+            os.fsync(stream.fileno())
             stream.close()
             # 一時ファイルは 0600 で作られるため、元の権限に揃える。
             shutil.copymode(path, temporary)
@@ -78,6 +107,8 @@ def extend_header(path: Path, header: list[str]) -> None:
 
 
 def add(path: Path, row: dict[str, str]) -> None:
+    if path.is_symlink():
+        raise ValueError(f"シンボリックリンクには書き込めません: {path.name}")
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = read_header(path)
     header = existing or list(FIELDS)
@@ -85,7 +116,10 @@ def add(path: Path, row: dict[str, str]) -> None:
     if missing:
         header = [*header, *missing]
         extend_header(path, header)
+    need_newline = bool(existing) and _needs_newline(path)
     with path.open("a", encoding="utf-8", newline="") as stream:
+        if need_newline:
+            stream.write("\r\n")
         writer = csv.DictWriter(stream, fieldnames=header)
         if not existing:
             writer.writeheader()
@@ -95,8 +129,16 @@ def add(path: Path, row: dict[str, str]) -> None:
 def read(path: Path) -> list[dict[str, str]]:
     if not path.exists():
         return []
-    with path.open(encoding="utf-8", newline="") as stream:
-        return list(csv.DictReader(stream))
+    if path.is_file() and path.stat().st_size == 0:
+        return []
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream, strict=True)
+            header = list(reader.fieldnames or [])
+            _validate_header(header, path)
+            return list(reader)
+    except (csv.Error, UnicodeDecodeError):
+        raise ValueError(f"指標 CSV を読み取れません: {path}") from None
 
 
 def summarize_monetization(rows: list[dict[str, str]]) -> Monetization | None:

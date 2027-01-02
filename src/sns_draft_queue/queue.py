@@ -2,25 +2,40 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import re
+import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import cast
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from .compliance import check_approval, check_sponsored
+from .feeds import is_http_url
 from .xtext import validate_posts
 
 JST = ZoneInfo("Asia/Tokyo")
 Draft = dict[str, object]
 PLACEHOLDER = "（ここに自分の見解を書く）"
 REAPPROVE = "status を pending に戻し、内容を確認して queue approve で承認し直してください"
+POST_URL_HOSTS = frozenset({"x.com", "twitter.com"})
+POST_URL_PATH_RE = re.compile(
+    r"^/(?:[A-Za-z0-9_]{1,15}|i|i/web)/status/[0-9]{1,20}(?:/(?:photo|video)/[1-4])?/?$"
+)
+_LINK_UNSUPPORTED_ERRNOS = frozenset(
+    err
+    for name in ("EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "ENOSYS")
+    if (err := getattr(errno, name, None)) is not None
+)
 
 
 def now() -> str:
@@ -39,6 +54,21 @@ def validate_draft_id(value: object) -> str:
     ):
         raise ValueError("不正な下書きIDです")
     return value
+
+
+def validate_post_url(url: str) -> str:
+    """mark-posted に記録する X 投稿 URL を厳密に検証する。"""
+    if not is_http_url(url):
+        raise ValueError("X の投稿URLを指定してください")
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or parts.port is not None
+        or parts.netloc.lower() not in POST_URL_HOSTS
+        or not POST_URL_PATH_RE.fullmatch(parts.path)
+    ):
+        raise ValueError("X の投稿URLを指定してください")
+    return url
 
 
 def create_id(kind: str, date: str, key: str) -> str:
@@ -80,14 +110,56 @@ def encode_draft(draft: Draft) -> bytes:
         raise ValueError("下書きに UTF-8 で保存できない文字が含まれています") from None
 
 
+def _write_temp(directory: Path, prefix: str, content: bytes) -> Path:
+    """umask に従う権限で固有の一時ファイルを作成し、fsync まで完了したパスを返す。"""
+    for _ in range(16):
+        temporary = directory / f".{prefix}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            continue
+        try:
+            stream = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            temporary.unlink(missing_ok=True)
+            raise
+        try:
+            with stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            return temporary
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+    raise OSError("一時ファイルを作成できません")
+
+
+def write_atomic(path: Path, content: bytes) -> Path:
+    """シンボリックリンクを拒否し、既存権限を保ったまま原子的に書き込む。"""
+    if path.is_symlink():
+        raise ValueError(f"シンボリックリンクには書き込めません: {path.name}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = _write_temp(path.parent, path.name, content)
+    try:
+        if path.is_symlink():
+            raise ValueError(f"シンボリックリンクには書き込めません: {path.name}")
+        if path.exists():
+            shutil.copymode(path, temporary)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return path
+
+
 def save(queue_dir: Path, draft: Draft) -> Path:
     draft_id = validate_draft_id(draft.get("id"))
     # 符号化できない文字で失敗しても、既存のファイルを壊さず、書きかけも残さない。
     content = encode_draft(draft)
-    queue_dir.mkdir(parents=True, exist_ok=True)
     path = queue_dir / f"{draft_id}.json"
-    path.write_bytes(content)
-    return path
+    return write_atomic(path, content)
 
 
 def save_new(queue_dir: Path, draft: Draft) -> Path:
@@ -95,22 +167,52 @@ def save_new(queue_dir: Path, draft: Draft) -> Path:
     content = encode_draft(draft)
     queue_dir.mkdir(parents=True, exist_ok=True)
     path = queue_dir / f"{draft_id}.json"
+    if path.is_symlink():
+        raise ValueError(f"シンボリックリンクには書き込めません: {path.name}")
+    temporary = _write_temp(queue_dir, path.name, content)
+    fallback = False
     try:
-        with path.open("xb") as stream:
-            stream.write(content)
+        os.link(temporary, path)
     except FileExistsError:
         raise ValueError(f"同じ下書きが既に存在します: {draft_id}") from None
+    except OSError as error:
+        if error.errno in _LINK_UNSUPPORTED_ERRNOS:
+            fallback = True
+        else:
+            raise
+    finally:
+        temporary.unlink(missing_ok=True)
+    if fallback:
+        if path.is_symlink():
+            raise ValueError(f"シンボリックリンクには書き込めません: {path.name}")
+        created = False
+        try:
+            with path.open("xb") as stream:
+                created = True
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except FileExistsError:
+            raise ValueError(f"同じ下書きが既に存在します: {draft_id}") from None
+        except BaseException:
+            if created:
+                path.unlink(missing_ok=True)
+            raise
     return path
 
 
-def read_draft(path: Path) -> Draft:
+def _parse_draft_bytes(raw: bytes, name: str) -> Draft:
     try:
-        draft = json.loads(path.read_text(encoding="utf-8"))
+        draft = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
-        raise ValueError(f"下書きを JSON として読み取れません: {path.name}") from None
+        raise ValueError(f"下書きを JSON として読み取れません: {name}") from None
     if not isinstance(draft, dict):
-        raise ValueError(f"下書きは JSON オブジェクトにしてください: {path.name}")
+        raise ValueError(f"下書きは JSON オブジェクトにしてください: {name}")
     return cast(Draft, draft)
+
+
+def read_draft(path: Path) -> Draft:
+    return _parse_draft_bytes(path.read_bytes(), path.name)
 
 
 def load(queue_dir: Path, draft_id: str) -> Draft:
@@ -153,6 +255,13 @@ def meta_of(draft: Draft) -> Draft:
     if not isinstance(meta, dict):
         raise ValueError(f"meta は JSON オブジェクトにしてください: {draft.get('id')}")
     return cast(Draft, meta)
+
+
+def history_of(draft: Draft) -> list[Draft]:
+    history = draft.get("history")
+    if not isinstance(history, list):
+        raise ValueError(f"history は JSON 配列にしてください: {draft.get('id')}")
+    return cast(list[Draft], history)
 
 
 def validate_content(draft: Draft) -> None:
@@ -289,37 +398,62 @@ def transition(
             record["allow_placeholder"] = True
         record["content_sha256"] = approval_digest(draft)
     if action == "posted":
-        if not url.startswith("https://x.com/") and not url.startswith("https://twitter.com/"):
-            raise ValueError("X の投稿URLを指定してください")
-        draft["post_url"] = url
+        draft["post_url"] = validate_post_url(url)
     if action == "rejected" and not note.strip():
         raise ValueError("却下理由を入力してください")
     if action not in {"approved", "rejected", "posted"}:
         raise ValueError("不正な操作です")
+    history = history_of(draft)
     draft["status"] = action
-    history = cast(list[Draft], draft["history"])
     history.append(record)
     save(queue_dir, draft)
     return draft
 
 
 def edit(queue_dir: Path, draft_id: str) -> Draft:
-    draft = load(queue_dir, draft_id)
-    if draft["status"] != "pending":
+    validate_draft_id(draft_id)
+    draft_path = queue_dir / f"{draft_id}.json"
+    if draft_path.is_symlink():
+        raise ValueError(f"シンボリックリンクには書き込めません: {draft_path.name}")
+    if not draft_path.is_file():
+        raise ValueError(f"下書きが見つかりません: {draft_id}")
+    # エディタ起動前のバイト列から復元し、保存前の競合比較と同一のスナップショットを使う。
+    before_bytes = draft_path.read_bytes()
+    draft = _parse_draft_bytes(before_bytes, draft_path.name)
+    if draft.get("id") != draft_id:
+        raise ValueError(f"下書きIDとファイル名が一致しません: {draft_path.name}")
+    if draft.get("status") != "pending":
         raise ValueError("編集できるのは pending の下書きだけです")
     # エディタでの作業が無駄にならないよう、開く前に確かめる。
     meta = meta_of(draft)
+    history = history_of(draft)
+    posts_before = posts_of(draft)
+    answers_before = answer_posts_of(draft) if "answer_posts" in draft else None
     editor = os.environ.get("EDITOR", "vi")
+    try:
+        command = shlex.split(editor)
+    except ValueError:
+        raise ValueError("EDITOR の書式が不正です") from None
+    if not command:
+        raise ValueError("EDITOR が空です")
     with tempfile.TemporaryDirectory() as temporary:
         path = Path(temporary) / "posts.json"
         editable: object = (
-            {"posts": posts_of(draft), "answer_posts": answer_posts_of(draft)}
-            if "answer_posts" in draft
-            else posts_of(draft)
+            {"posts": posts_before, "answer_posts": answers_before}
+            if answers_before is not None
+            else posts_before
         )
         path.write_text(json.dumps(editable, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        subprocess.run([*shlex.split(editor), str(path)], check=True)
-        edited = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            subprocess.run([*command, str(path)], check=True)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(
+                f"エディタが異常終了したため保存を中止しました（終了コード {error.returncode}）"
+            ) from None
+        try:
+            edited = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, RecursionError):
+            raise ValueError("編集結果を JSON として読み取れません") from None
     if "answer_posts" in draft:
         if not isinstance(edited, dict) or set(edited) != {"posts", "answer_posts"}:
             raise ValueError(
@@ -339,6 +473,14 @@ def edit(queue_dir: Path, draft_id: str) -> Draft:
     draft["posts"] = posts
     if draft.get("kind") == "qa" and "note_markdown" in meta:
         meta["note_markdown"] = "# QA週刊ダイジェスト\n\n" + "\n\n".join(posts[1:]) + "\n"
-    cast(list[Draft], draft["history"]).append({"at": now(), "action": "edited", "note": ""})
+    history.append({"at": now(), "action": "edited", "note": ""})
+    if draft_path.is_symlink() or not draft_path.is_file():
+        raise ValueError("編集中に下書きの状態または内容が変更されたため保存を中止しました")
+    current_bytes = draft_path.read_bytes()
+    if current_bytes != before_bytes:
+        raise ValueError("編集中に下書きの状態または内容が変更されたため保存を中止しました")
+    current = _parse_draft_bytes(current_bytes, draft_path.name)
+    if current.get("status") != "pending":
+        raise ValueError("編集中に下書きの状態または内容が変更されたため保存を中止しました")
     save(queue_dir, draft)
     return draft
