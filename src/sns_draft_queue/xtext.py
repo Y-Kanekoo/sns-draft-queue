@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from ._tlds import ASCII_TLDS
 
 LIMIT = 280
+MAX_DEFANG_PASSES = 16
 
 _HOST = (
     r"(?:(?:[^\W_](?:[^\W_]|-)*\.)+(?:xn--[A-Za-z0-9-]{1,59}|[A-Za-z]{2,63})"
@@ -27,8 +28,16 @@ URL_RE = re.compile(
     re.IGNORECASE,
 )
 
-_BARE_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-_BARE_HOST_RE = re.compile(rf"(?<![A-Za-z0-9_@＠$#＃./-])(?:{_BARE_LABEL}\.)+{_BARE_LABEL}")
+# X はラテン拡張文字のラベルもリンク化する。× と ÷ は文字ではないので除く。
+_LATIN_EXT = r"\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f"
+_BARE_ASCII_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+_BARE_LABEL = rf"[A-Za-z0-9{_LATIN_EXT}](?:[A-Za-z0-9{_LATIN_EXT}-]*[A-Za-z0-9{_LATIN_EXT}])?"
+# TLD 表は ASCII だけなので、最後のラベルは ASCII に限る（`t.deü` の `t.de` を見逃さない）。
+# 日本語などの直後に続く `-` と `.` は、X ではドメインの開始を妨げない。
+_BARE_HOST_RE = re.compile(
+    rf"(?:(?<![A-Za-z0-9{_LATIN_EXT}_@＠$#＃./-])|(?<=[^\x00-\x7f{_LATIN_EXT}][-.]))"
+    rf"(?:{_BARE_LABEL}\.)+{_BARE_ASCII_LABEL}"
+)
 _BARE_SUFFIX_RE = re.compile(rf"(?::\d+)?{_NONEMPTY_PATH}(?:{_QUERY})?")
 _LEADING_BLANK_LINES_RE = re.compile(r"^(?:[^\S\n]*\n)+")
 
@@ -59,6 +68,31 @@ def _iter_bare_domains(part: str) -> Iterator[tuple[int, int]]:
             end = match.start() + prefix_len
         yield match.start(), end
         pos = end
+
+
+def has_auto_link(value: str) -> bool:
+    """X が自動でリンクにする文字列（URL とスキームなしドメイン）を含むか調べる。"""
+    return bool(URL_RE.search(value)) or any(True for _ in _iter_bare_domains(value))
+
+
+def defang_bare_domains(value: str) -> str:
+    """スキームなしドメインのドットを全角にし、リンクにならない表記へ変える。
+
+    1か所を直すと、隠れていた別のドメインが新たに見つかることがあるため、
+    検出が0件になるまで繰り返す。スキーム付きの URL は対象にしない。
+    """
+    for _ in range(MAX_DEFANG_PASSES):
+        parts: list[str] = []
+        cursor = 0
+        for start, end in _iter_bare_domains(value):
+            parts.append(value[cursor:start])
+            parts.append(value[start:end].replace(".", "．"))
+            cursor = end
+        if not parts:
+            return value
+        value = "".join(parts) + value[cursor:]
+    # 上限に達しても検出が残る入力では、残りのドットをすべて全角にして確実に止める。
+    return value.replace(".", "．") if any(_iter_bare_domains(value)) else value
 
 
 def _is_regional_indicator(char: str) -> bool:
@@ -161,6 +195,24 @@ def weighted_length(value: str, *, include_bare_domains: bool = False) -> int:
 def cert_weighted_length(value: str) -> int:
     """cert 問題向け: スキームなしドメインの自動リンクも織り込んで保守的に数える。"""
     return weighted_length(value, include_bare_domains=True)
+
+
+def threads_length(value: str) -> int:
+    """Threads の文字数を安全側に数える。
+
+    Threads は絵文字を UTF-8 のバイト数で数えるため、絵文字になり得る文字と
+    その修飾文字はバイト数で、それ以外は1文字として数える。常に len(value) 以上になる。
+    """
+    return sum(len(char.encode("utf-8")) if _may_be_emoji(char) else 1 for char in value)
+
+
+def _may_be_emoji(char: str) -> bool:
+    code = ord(char)
+    return (
+        0x10000 <= code <= 0x10FFFF
+        or code in {0x200D, 0x203C, 0x2049, 0x20E3, 0x3030, 0xFE0E, 0xFE0F}
+        or unicodedata.category(char) == "So"
+    )
 
 
 def split_text(
